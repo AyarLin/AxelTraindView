@@ -7,6 +7,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
+  Settings,
   Sun,
 } from 'lucide-react';
 import {
@@ -36,6 +37,7 @@ interface TopToolbarProps {
   onToggleTheme: () => void;
   watchlistOpen: boolean;
   onToggleWatchlist: () => void;
+  onOpenSettings: () => void;
   status: OandaStatusResponse | null;
   liveActive: boolean;
 }
@@ -58,6 +60,7 @@ export function TopToolbar({
   onToggleTheme,
   watchlistOpen,
   onToggleWatchlist,
+  onOpenSettings,
   status,
   liveActive,
 }: TopToolbarProps) {
@@ -244,6 +247,16 @@ export function TopToolbar({
           className="p-2 rounded text-slate-500 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-[#E6ECF5] hover:bg-slate-100 dark:hover:bg-[#18202E] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
         >
           <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Chart settings"
+          aria-label="Chart settings"
+          className="p-2 rounded text-slate-500 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-[#E6ECF5] hover:bg-slate-100 dark:hover:bg-[#18202E] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+        >
+          <Settings className="w-4 h-4" />
         </button>
 
         <button

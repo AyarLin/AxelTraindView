@@ -19,6 +19,7 @@ export interface DrawingsRenderParams {
   rightOffset: number;
   priceMin: number;
   priceMax: number;
+  projectPoint?: (time: number, price: number) => { x: number; y: number } | null;
 }
 
 function resolveColor(rawColor: string, theme: 'dark' | 'light'): string {
@@ -84,18 +85,21 @@ export function drawDrawingsOnCanvas({
   rightOffset,
   priceMin,
   priceMax,
+  projectPoint,
 }: DrawingsRenderParams): void {
   if (drawingsHidden || drawings.length === 0 || candles.length === 0) {
     return;
   }
 
-  const project = (time: number, price: number): { x: number; y: number } | null => {
-    const logical = timeToLogical(candles, time, tfSeconds);
-    if (logical === null) return null;
-    const x = logicalToX(logical, candles.length, plotWidth, barSpacing, rightOffset);
-    const y = priceToY(price, priceMin, priceMax, plotHeight);
-    return { x, y };
-  };
+  const project =
+    projectPoint ??
+    ((time: number, price: number): { x: number; y: number } | null => {
+      const logical = timeToLogical(candles, time, tfSeconds);
+      if (logical === null) return null;
+      const x = logicalToX(logical, candles.length, plotWidth, barSpacing, rightOffset);
+      const y = priceToY(price, priceMin, priceMax, plotHeight);
+      return { x, y };
+    });
 
   for (const rawItem of drawings) {
     const points =
@@ -355,6 +359,9 @@ export function drawDrawingsOnCanvas({
         drawAnchorHandle(ctx, s3.x, s3.y, '#F23645');
       }
       ctx.restore();
+      continue;
     }
+
+    ctx.restore();
   }
 }

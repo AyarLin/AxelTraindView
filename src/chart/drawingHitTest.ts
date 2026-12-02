@@ -15,6 +15,7 @@ export interface HitTestContext {
   rightOffset: number;
   priceMin: number;
   priceMax: number;
+  projectPoint?: (pt: DrawingPoint) => { x: number; y: number } | null;
 }
 
 export interface AnchorHitResult {
@@ -75,18 +76,20 @@ export function hitTestAnchorHandles(
   const item = ctx.drawings.find((d) => d.id === ctx.selectedId);
   if (!item || item.points.length === 0) return null;
 
-  const project = (pt: DrawingPoint) =>
-    projectPoint(
-      pt,
-      ctx.candles,
-      ctx.tfSeconds,
-      ctx.plotWidth,
-      ctx.plotHeight,
-      ctx.barSpacing,
-      ctx.rightOffset,
-      ctx.priceMin,
-      ctx.priceMax
-    );
+  const project =
+    ctx.projectPoint ??
+    ((pt: DrawingPoint) =>
+      projectPoint(
+        pt,
+        ctx.candles,
+        ctx.tfSeconds,
+        ctx.plotWidth,
+        ctx.plotHeight,
+        ctx.barSpacing,
+        ctx.rightOffset,
+        ctx.priceMin,
+        ctx.priceMax
+      ));
 
   const hitRadius = 8;
 
@@ -126,18 +129,20 @@ export function hitTestDrawings(
     return null;
   }
 
-  const project = (pt: DrawingPoint) =>
-    projectPoint(
-      pt,
-      ctx.candles,
-      ctx.tfSeconds,
-      ctx.plotWidth,
-      ctx.plotHeight,
-      ctx.barSpacing,
-      ctx.rightOffset,
-      ctx.priceMin,
-      ctx.priceMax
-    );
+  const project =
+    ctx.projectPoint ??
+    ((pt: DrawingPoint) =>
+      projectPoint(
+        pt,
+        ctx.candles,
+        ctx.tfSeconds,
+        ctx.plotWidth,
+        ctx.plotHeight,
+        ctx.barSpacing,
+        ctx.rightOffset,
+        ctx.priceMin,
+        ctx.priceMax
+      ));
 
   const lineTol = 7;
 

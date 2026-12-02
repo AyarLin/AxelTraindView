@@ -6,6 +6,7 @@ import {
   type HoveredCandleInfo,
 } from '../chart/CustomChartCanvas';
 import type { DrawingItem, DrawingPoint, DrawingToolType } from '../types/drawings';
+import { DEFAULT_CHART_SETTINGS, type ChartSettings, type ChartTimezone } from '../types/settings';
 import {
   INSTRUMENTS,
   TIMEFRAMES,
@@ -31,7 +32,7 @@ export interface ForexChartHandle {
   resetZoom: () => void;
 }
 
-function UtcClockBadge() {
+function UtcClockBadge({ timezone }: { timezone: ChartTimezone }) {
   const [utcClock, setUtcClock] = useState<number>(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -40,8 +41,8 @@ function UtcClockBadge() {
   }, []);
 
   return (
-    <div className="text-[11px] font-mono text-slate-500 dark:text-[#8693A6]">
-      {formatUtcTime(utcClock)}
+    <div className="text-[11px] font-mono text-slate-500 dark:text-[#8693A6] tabular-nums">
+      {formatUtcTime(utcClock, timezone)}
     </div>
   );
 }
@@ -49,12 +50,20 @@ function UtcClockBadge() {
 function OhlcvBarValues({
   latestCandle,
   decimals,
+  showOhlcv,
+  showBarChange,
   showVolume,
+  bullColor,
+  bearColor,
   hoverListenerRef,
 }: {
   latestCandle: CandleBar | null;
   decimals: number;
+  showOhlcv: boolean;
+  showBarChange: boolean;
   showVolume: boolean;
+  bullColor: string;
+  bearColor: string;
   hoverListenerRef: React.RefObject<((bar: HoveredCandleInfo | null) => void) | null>;
 }) {
   const [hoveredBar, setHoveredBar] = useState<HoveredCandleInfo | null>(null);
@@ -73,36 +82,33 @@ function OhlcvBarValues({
   const barDeltaPct =
     activeBar.open > 0 ? ((activeBar.close - activeBar.open) / activeBar.open) * 100 : null;
   const isUp = barDelta >= 0;
+  const valColor = isUp ? bullColor : bearColor;
+
+  if (!showOhlcv && !showBarChange && !showVolume) return null;
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono">
-      <span className="text-slate-500 dark:text-[#8693A6]">
-        O{' '}
-        <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
-          {formatPrice(activeBar.open, decimals)}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono tabular-nums">
+      {showOhlcv && (
+        <>
+          <span className="text-slate-500 dark:text-[#8693A6]">
+            O <span style={{ color: valColor }}>{formatPrice(activeBar.open, decimals)}</span>
+          </span>
+          <span className="text-slate-500 dark:text-[#8693A6]">
+            H <span style={{ color: valColor }}>{formatPrice(activeBar.high, decimals)}</span>
+          </span>
+          <span className="text-slate-500 dark:text-[#8693A6]">
+            L <span style={{ color: valColor }}>{formatPrice(activeBar.low, decimals)}</span>
+          </span>
+          <span className="text-slate-500 dark:text-[#8693A6]">
+            C <span style={{ color: valColor }}>{formatPrice(activeBar.close, decimals)}</span>
+          </span>
+        </>
+      )}
+      {showBarChange && (
+        <span style={{ color: valColor }}>
+          {formatSignedPriceDiff(barDelta, decimals)} ({formatSignedPct(barDeltaPct)})
         </span>
-      </span>
-      <span className="text-slate-500 dark:text-[#8693A6]">
-        H{' '}
-        <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
-          {formatPrice(activeBar.high, decimals)}
-        </span>
-      </span>
-      <span className="text-slate-500 dark:text-[#8693A6]">
-        L{' '}
-        <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
-          {formatPrice(activeBar.low, decimals)}
-        </span>
-      </span>
-      <span className="text-slate-500 dark:text-[#8693A6]">
-        C{' '}
-        <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
-          {formatPrice(activeBar.close, decimals)}
-        </span>
-      </span>
-      <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
-        {formatSignedPriceDiff(barDelta, decimals)} ({formatSignedPct(barDeltaPct)})
-      </span>
+      )}
       {showVolume && (
         <span className="text-slate-500 dark:text-[#8693A6] hidden sm:inline">
           Vol{' '}
@@ -126,6 +132,7 @@ interface ForexChartProps {
   showVolume: boolean;
   showBidAsk: boolean;
   magnetEnabled: boolean;
+  settings?: ChartSettings;
   onToggleMagnet: () => void;
   loading: boolean;
   loadingHistory?: boolean;
@@ -146,6 +153,7 @@ export function ForexChart({
   showVolume,
   showBidAsk,
   magnetEnabled,
+  settings = DEFAULT_CHART_SETTINGS,
   onToggleMagnet,
   loading,
   loadingHistory = false,
@@ -354,43 +362,49 @@ export function ForexChart({
         <div className="relative flex-1 min-h-0 w-full">
           {/* Floating OHLCV Legend */}
           <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 pr-24">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold text-slate-900 dark:text-[#E6ECF5]">
-                {spec.symbol}
-              </span>
-              <span className="text-xs text-slate-500 dark:text-[#8693A6] hidden sm:inline">
-                {spec.name}
-              </span>
-              <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
-                ·
-              </span>
-              <span className="text-xs font-mono text-slate-600 dark:text-[#8693A6]">
-                {timeframe}
-              </span>
-              <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
-                ·
-              </span>
-              <span className="text-xs text-slate-500 dark:text-[#8693A6]">OANDA</span>
-            </div>
+            {settings.showLegendTitle && (
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-slate-900 dark:text-[#E6ECF5]">
+                  {spec.symbol}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-[#8693A6] hidden sm:inline">
+                  {spec.name}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
+                  ·
+                </span>
+                <span className="text-xs font-mono text-slate-600 dark:text-[#8693A6]">
+                  {timeframe}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
+                  ·
+                </span>
+                <span className="text-xs text-slate-500 dark:text-[#8693A6]">OANDA</span>
+              </div>
+            )}
 
             <OhlcvBarValues
               latestCandle={candles[candles.length - 1] ?? null}
               decimals={spec.decimals}
-              showVolume={showVolume}
+              showOhlcv={settings.showLegendOhlcv}
+              showBarChange={settings.showLegendBarChange}
+              showVolume={showVolume && settings.showLegendVolume}
+              bullColor={settings.bullBodyColor}
+              bearColor={settings.bearBodyColor}
               hoverListenerRef={hoverListenerRef}
             />
 
-            {quote && quote.instrument === instrument && (
-              <div className="hidden xl:flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-[#8693A6]">
+            {settings.showLegendBidAsk && quote && quote.instrument === instrument && (
+              <div className="hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums text-slate-500 dark:text-[#8693A6]">
                 <span>
                   Bid{' '}
-                  <span className="text-[#F23645]">
+                  <span style={{ color: settings.bidLineColor }}>
                     {formatPrice(quote.bid, spec.decimals)}
                   </span>
                 </span>
                 <span>
                   Ask{' '}
-                  <span className="text-[#2962FF]">
+                  <span style={{ color: settings.askLineColor }}>
                     {formatPrice(quote.ask, spec.decimals)}
                   </span>
                 </span>
@@ -415,6 +429,7 @@ export function ForexChart({
             showVolume={showVolume}
             showBidAsk={showBidAsk}
             magnetEnabled={magnetEnabled}
+            settings={settings}
             drawings={drawings}
             selectedDrawingId={selectedDrawingId}
             activeTool={activeTool}
@@ -467,9 +482,15 @@ export function ForexChart({
             </div>
           )}
 
-          {/* Loading Overlay */}
-          {loading && candles.length === 0 && !needsSetup && !error && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-50/75 dark:bg-[#0B0E14]/75">
+          {/* Loading Overlay (scoped to plot area so right price & bottom time axes remain visible) */}
+          {loading && !needsSetup && !error && (
+            <div
+              className={`absolute top-0 left-0 right-[74px] bottom-[26px] z-20 flex items-center justify-center ${
+                candles.length > 0
+                  ? 'bg-slate-50/55 dark:bg-[#0B0E14]/55'
+                  : 'bg-slate-50/75 dark:bg-[#0B0E14]/75'
+              }`}
+            >
               <svg
                 role="status"
                 aria-label="Loading chart"
@@ -591,7 +612,7 @@ export function ForexChart({
               </button>
             ))}
           </div>
-          <UtcClockBadge />
+          <UtcClockBadge timezone={settings.timezone} />
         </div>
       </div>
     </div>

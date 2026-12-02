@@ -1,4 +1,23 @@
 import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  LineStyle,
+  TickMarkType,
+  createChart,
+  createTextWatermark,
+  type CandlestickData,
+  type HistogramData,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type ITextWatermarkPluginApi,
+  type Logical,
+  type Time,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import {
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -15,24 +34,72 @@ import {
   type TimeframeId,
 } from '../types/forex';
 import {
+  DEFAULT_CHART_SETTINGS,
+  type ChartSettings,
+  type CrosshairLineStyle,
+} from '../types/settings';
+import { DrawingsPrimitive } from './DrawingsPrimitive';
+import {
   PRICE_AXIS_WIDTH,
   TIME_AXIS_HEIGHT,
   clamp,
-  computeNicePriceTicks,
-  computeVisiblePriceRange,
   findNearestCandleIndex,
-  formatAxisTimeLabel,
   formatCrosshairTimeLabel,
   logicalToTime,
-  logicalToX,
-  priceToY,
   timeToLogical,
-  xToLogical,
-  yToPrice,
-  type ChartViewportState,
 } from './chartMath';
 import { hitTestAnchorHandles, hitTestDrawings } from './drawingHitTest';
-import { drawDrawingsOnCanvas } from './drawingsRenderer';
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  return hex;
+}
+
+function mapCrosshairStyle(style: CrosshairLineStyle): LineStyle {
+  if (style === 'solid') return LineStyle.Solid;
+  if (style === 'dotted') return LineStyle.Dotted;
+  return LineStyle.LargeDashed;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatTickMark(
+  time: Time,
+  tickMarkType: TickMarkType,
+  timezone: 'UTC' | 'local'
+): string | null {
+  if (typeof time !== 'number') return null;
+  const d = new Date(time * 1000);
+  const useLocal = timezone === 'local';
+  const year = useLocal ? d.getFullYear() : d.getUTCFullYear();
+  const mon = MONTHS[useLocal ? d.getMonth() : d.getUTCMonth()];
+  const day = useLocal ? d.getDate() : d.getUTCDate();
+  const hh = String(useLocal ? d.getHours() : d.getUTCHours()).padStart(2, '0');
+  const mm = String(useLocal ? d.getMinutes() : d.getUTCMinutes()).padStart(2, '0');
+
+  if (tickMarkType === TickMarkType.Year) {
+    return `${year}`;
+  }
+  if (tickMarkType === TickMarkType.Month) {
+    return `${mon}`;
+  }
+  if (tickMarkType === TickMarkType.DayOfMonth) {
+    return `${day} ${mon}`;
+  }
+  if (tickMarkType === TickMarkType.TimeWithSeconds) {
+    const ss = String(useLocal ? d.getSeconds() : d.getUTCSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+  return `${hh}:${mm}`;
+}
 
 export interface ChartCoordinateApi {
   timeToCoordinate: (time: number) => number | null;
@@ -66,6 +133,7 @@ interface CustomChartCanvasProps {
   showVolume: boolean;
   showBidAsk: boolean;
   magnetEnabled: boolean;
+  settings?: ChartSettings;
   drawings?: DrawingItem[];
   selectedDrawingId?: string | null;
   activeTool?: DrawingToolType;
@@ -78,14 +146,21 @@ interface CustomChartCanvasProps {
   onNeedMoreHistory?: () => void;
 }
 
-type InteractionMode =
-  | { kind: 'pan'; startX: number; startY: number; origRightOffset: number; origMin: number; origMax: number }
-  | { kind: 'priceScale'; startY: number; origMin: number; origMax: number }
-  | { kind: 'timeScale'; startX: number; origBarSpacing: number; anchorLogical: number };
-
 type DrawingDragMode =
-  | { kind: 'handle'; id: string; pointIndex: number; origPoints: DrawingPoint[]; currentPoints: DrawingPoint[] }
-  | { kind: 'move'; id: string; startPoint: DrawingPoint; origPoints: DrawingPoint[]; currentPoints: DrawingPoint[] };
+  | {
+      kind: 'handle';
+      id: string;
+      pointIndex: number;
+      origPoints: DrawingPoint[];
+      currentPoints: DrawingPoint[];
+    }
+  | {
+      kind: 'move';
+      id: string;
+      startPoint: DrawingPoint;
+      origPoints: DrawingPoint[];
+      currentPoints: DrawingPoint[];
+    };
 
 const EMPTY_DRAWINGS: DrawingItem[] = [];
 
@@ -99,6 +174,7 @@ export function CustomChartCanvas({
   showVolume,
   showBidAsk,
   magnetEnabled,
+  settings = DEFAULT_CHART_SETTINGS,
   drawings = EMPTY_DRAWINGS,
   selectedDrawingId = null,
   activeTool = 'cursor',
@@ -111,8 +187,13 @@ export function CustomChartCanvas({
   onNeedMoreHistory,
 }: CustomChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
+  const primitiveRef = useRef<DrawingsPrimitive | null>(null);
+  const bidLineRef = useRef<IPriceLine | null>(null);
+  const askLineRef = useRef<IPriceLine | null>(null);
 
   const spec = INSTRUMENTS[instrument];
   const tfSeconds = useMemo(
@@ -143,14 +224,14 @@ export function CustomChartCanvas({
   const candlesRef = useRef<CandleBar[]>(orderedCandles);
   candlesRef.current = orderedCandles;
 
-  const quoteRef = useRef<InstrumentQuote | null>(quote);
-  quoteRef.current = quote;
-
   const propsRef = useRef({
+    instrument,
+    timeframe,
     theme,
     showVolume,
     showBidAsk,
     magnetEnabled,
+    settings,
     drawings,
     selectedDrawingId,
     activeTool,
@@ -165,10 +246,13 @@ export function CustomChartCanvas({
     onNeedMoreHistory,
   });
   propsRef.current = {
+    instrument,
+    timeframe,
     theme,
     showVolume,
     showBidAsk,
     magnetEnabled,
+    settings,
     drawings,
     selectedDrawingId,
     activeTool,
@@ -183,39 +267,23 @@ export function CustomChartCanvas({
     onNeedMoreHistory,
   };
 
-  const viewportRef = useRef<ChartViewportState>({
-    barSpacing: 7,
-    rightOffset: 10,
-    autoScale: true,
-    manualPriceMin: 0,
-    manualPriceMax: 1,
-  });
-
-  const computedPriceBoundsRef = useRef<{ priceMin: number; priceMax: number }>({
-    priceMin: 0,
-    priceMax: 1,
-  });
-  const sizeRef = useRef<{ width: number; height: number }>({ width: 800, height: 500 });
-  const rectRef = useRef<{ left: number; top: number }>({ left: 0, top: 0 });
-  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const overlayCtxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const crosshairRef = useRef<{ x: number; y: number; active: boolean }>({
-    x: 0,
-    y: 0,
-    active: false,
-  });
-  const interactionRef = useRef<InteractionMode | null>(null);
+  const listenersRef = useRef<Set<() => void>>(new Set());
+  const viewportNotifyRafRef = useRef<number | null>(null);
   const drawingDragRef = useRef<DrawingDragMode | null>(null);
   const lastCursorRef = useRef<string>('crosshair');
-  const lastDatasetKeyRef = useRef<string>('');
-  const hadDataRef = useRef<boolean>(false);
-  const listenersRef = useRef<Set<() => void>>(new Set());
-  const rafPendingRef = useRef<number | null>(null);
-  const crosshairRafRef = useRef<number | null>(null);
-  const viewportNotifyRafRef = useRef<number | null>(null);
-  const hoverRafRef = useRef<number | null>(null);
-  const pendingHoverBarRef = useRef<HoveredCandleInfo | null | undefined>(undefined);
   const lastHoverTimeRef = useRef<number | null>(null);
+
+  const lastSeriesKeyRef = useRef<{ instrument: InstrumentId; timeframe: TimeframeId }>({
+    instrument,
+    timeframe,
+  });
+  const prevCandlesObjRef = useRef<CandleBar[] | null>(null);
+  const prevBarsMetaRef = useRef<{ firstTime: number; lastTime: number; length: number } | null>(
+    null
+  );
+  const needsInitialResetRef = useRef<boolean>(true);
+  const pendingTimeframeRestoreRef = useRef<{ scrollPos: number; barSpacing: number } | null>(null);
+  const prevRightMarginRef = useRef<number>(settings.rightMarginBars);
 
   const setCursor = useCallback((cursor: string) => {
     const el = containerRef.current;
@@ -234,804 +302,726 @@ export function CustomChartCanvas({
     });
   }, []);
 
-  const getCurrentPriceBounds = useCallback(() => {
-    const list = candlesRef.current;
-    const vp = viewportRef.current;
-    const plotWidth = Math.max(100, sizeRef.current.width - PRICE_AXIS_WIDTH);
-    if (!vp.autoScale && vp.manualPriceMax > vp.manualPriceMin) {
-      return { priceMin: vp.manualPriceMin, priceMax: vp.manualPriceMax };
-    }
-    const firstLogical = xToLogical(0, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-    const lastLogical = xToLogical(plotWidth, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-    return computeVisiblePriceRange(list, firstLogical, lastLogical, propsRef.current.spec.minMove);
-  }, []);
-
-  const drawCrosshairFrame = useCallback(() => {
-    crosshairRafRef.current = null;
-    const overlay = overlayCanvasRef.current;
-    if (!overlay) return;
-    let ctx = overlayCtxRef.current;
-    if (!ctx) {
-      ctx = overlay.getContext('2d', { alpha: true });
-      overlayCtxRef.current = ctx;
-    }
-    if (!ctx) return;
-
-    const { width, height } = sizeRef.current;
-    if (width <= 0 || height <= 0) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    const targetW = Math.floor(width * dpr);
-    const targetH = Math.floor(height * dpr);
-    if (overlay.width !== targetW || overlay.height !== targetH) {
-      overlay.width = targetW;
-      overlay.height = targetH;
-    }
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, targetW, targetH);
-
-    const list = candlesRef.current;
-    const ch = crosshairRef.current;
-    const plotWidth = Math.max(50, width - PRICE_AXIS_WIDTH);
-    const plotHeight = Math.max(50, height - TIME_AXIS_HEIGHT);
-
-    if (
-      list.length === 0 ||
-      !ch.active ||
-      ch.x < 0 ||
-      ch.x > plotWidth ||
-      ch.y < 0 ||
-      ch.y > plotHeight
-    ) {
-      return;
-    }
-
-    const {
-      theme: curTheme,
-      magnetEnabled: magnet,
-      spec: curSpec,
-      tfSeconds: curTfSec,
-    } = propsRef.current;
-    const vp = viewportRef.current;
-    const { priceMin, priceMax } = computedPriceBoundsRef.current;
-    const isDark = curTheme === 'dark';
-    const crosshairColor = isDark ? 'rgba(134, 147, 166, 0.45)' : 'rgba(71, 85, 105, 0.45)';
-    const tagBgColor = isDark ? '#1E2634' : '#334155';
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-
-    const hoverLogical = xToLogical(ch.x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-    const snappedLogical = Math.round(hoverLogical);
-    const snappedX =
-      Math.floor(logicalToX(snappedLogical, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
-    const snappedTime = logicalToTime(list, snappedLogical, curTfSec);
-
-    const nearestBar =
-      snappedLogical >= 0 && snappedLogical < list.length ? list[snappedLogical] : null;
-
-    let snappedPrice: number;
-    let snappedY: number;
-
-    if (nearestBar && magnet && Math.abs(snappedX - ch.x) < Math.max(18, vp.barSpacing)) {
-      const ohlc = [nearestBar.open, nearestBar.high, nearestBar.low, nearestBar.close];
-      let bestP = ohlc[3];
-      let bestDist = Infinity;
-      for (const cand of ohlc) {
-        const cy = priceToY(cand, priceMin, priceMax, plotHeight);
-        const dist = Math.abs(cy - ch.y);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestP = cand;
+  const getPlotSize = useCallback(() => {
+    const chart = chartRef.current;
+    if (chart) {
+      try {
+        const size = chart.paneSize(0);
+        if (size.width > 0 && size.height > 0) {
+          return { width: size.width, height: size.height };
         }
-      }
-      snappedPrice = bestP;
-      snappedY = Math.floor(priceToY(bestP, priceMin, priceMax, plotHeight)) + 0.5;
-    } else {
-      snappedPrice = yToPrice(ch.y, priceMin, priceMax, plotHeight);
-      snappedY = Math.floor(ch.y) + 0.5;
-    }
-
-    // Clip dashed lines inside plot area
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, plotWidth, plotHeight);
-    ctx.clip();
-
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = crosshairColor;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(snappedX, 0);
-    ctx.lineTo(snappedX, plotHeight);
-    ctx.moveTo(0, snappedY);
-    ctx.lineTo(plotWidth, snappedY);
-    ctx.stroke();
-    ctx.restore();
-
-    // Axis crosshair pills
-    ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
-    ctx.textBaseline = 'middle';
-
-    const pillY = priceToY(snappedPrice, priceMin, priceMax, plotHeight);
-    if (pillY >= 0 && pillY <= plotHeight) {
-      const boxH = 18;
-      const boxY = clamp(Math.round(pillY - boxH / 2), 1, plotHeight - boxH - 1);
-      ctx.fillStyle = tagBgColor;
-      ctx.fillRect(plotWidth + 1, boxY, PRICE_AXIS_WIDTH - 2, boxH);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.textAlign = 'left';
-      ctx.fillText(snappedPrice.toFixed(curSpec.decimals), plotWidth + 8, boxY + boxH / 2 + 0.5);
-    }
-
-    if (snappedTime !== null) {
-      const label = formatCrosshairTimeLabel(snappedTime, curTfSec);
-      const pillW = Math.max(76, Math.round(label.length * 6.8 + 14));
-      const pillX = clamp(Math.round(snappedX - pillW / 2), 2, plotWidth - pillW - 2);
-      ctx.fillStyle = tagBgColor;
-      ctx.fillRect(pillX, plotHeight + 2, pillW, TIME_AXIS_HEIGHT - 4);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, pillX + pillW / 2, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
-    }
-
-    ctx.restore();
-  }, []);
-
-  const scheduleCrosshairDraw = useCallback(() => {
-    if (crosshairRafRef.current !== null || rafPendingRef.current !== null) return;
-    crosshairRafRef.current = window.requestAnimationFrame(drawCrosshairFrame);
-  }, [drawCrosshairFrame]);
-
-  const drawFrame = useCallback(() => {
-    rafPendingRef.current = null;
-    if (crosshairRafRef.current !== null) {
-      window.cancelAnimationFrame(crosshairRafRef.current);
-      crosshairRafRef.current = null;
-    }
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    let ctx = ctxRef.current;
-    if (!ctx) {
-      ctx = canvas.getContext('2d', { alpha: false });
-      ctxRef.current = ctx;
-    }
-    if (!ctx) return;
-
-    const { width, height } = sizeRef.current;
-    if (width <= 0 || height <= 0) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    const targetW = Math.floor(width * dpr);
-    const targetH = Math.floor(height * dpr);
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-
-    const {
-      theme: curTheme,
-      showVolume: showVol,
-      showBidAsk: showBA,
-      spec: curSpec,
-      tfSeconds: curTfSec,
-    } = propsRef.current;
-
-    const isDark = curTheme === 'dark';
-    const bgColor = isDark ? '#0B0E14' : '#F8FAFC';
-    const borderColor = isDark ? '#1E2634' : '#CBD5E1';
-    const axisTextColor = isDark ? '#8693A6' : '#475569';
-
-    const plotWidth = Math.max(50, width - PRICE_AXIS_WIDTH);
-    const plotHeight = Math.max(50, height - TIME_AXIS_HEIGHT);
-    const list = candlesRef.current;
-    const vp = viewportRef.current;
-
-    // 1. Background
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, width, height);
-
-    if (list.length === 0) {
-      // Axis borders only when empty
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(plotWidth + 0.5, 0);
-      ctx.lineTo(plotWidth + 0.5, plotHeight);
-      ctx.moveTo(0, plotHeight + 0.5);
-      ctx.lineTo(width, plotHeight + 0.5);
-      ctx.stroke();
-      ctx.restore();
-      drawCrosshairFrame();
-      return;
-    }
-
-    // Check historical scrollback threshold
-    const firstVisibleLogical = xToLogical(0, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-    const lastVisibleLogical = xToLogical(plotWidth, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-    if (firstVisibleLogical < 30) {
-      propsRef.current.onNeedMoreHistory?.();
-    }
-
-    const bounds = getCurrentPriceBounds();
-    computedPriceBoundsRef.current = bounds;
-    const { priceMin, priceMax } = bounds;
-
-    // 2. Clip to main plot area for grid, volume, candles, price lines
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, plotWidth, plotHeight);
-    ctx.clip();
-
-    // Compute price and time ticks for axes (no background grid lines)
-    const priceTicks = computeNicePriceTicks(priceMin, priceMax, plotHeight, curSpec.minMove);
-
-    const minLabelGapPx = 96;
-    const stepBars = Math.max(1, Math.ceil(minLabelGapPx / vp.barSpacing));
-    const startIdx = Math.max(0, Math.floor(firstVisibleLogical));
-    const endIdx = Math.min(list.length - 1, Math.ceil(lastVisibleLogical));
-    const firstGridIdx = Math.floor(startIdx / stepBars) * stepBars;
-
-    const timeGridMarks: { idx: number; x: number; time: number; showDate: boolean }[] = [];
-    let prevDay = -1;
-    for (let i = Math.max(0, firstGridIdx); i <= endIdx; i += stepBars) {
-      const x = Math.floor(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
-      if (x < 0 || x > plotWidth) continue;
-      const day = new Date(list[i].time * 1000).getUTCDate();
-      const showDate = prevDay !== -1 && day !== prevDay;
-      prevDay = day;
-      timeGridMarks.push({ idx: i, x, time: list[i].time, showDate });
-    }
-
-    // 3. Volume Histogram (bottom 18% of plotHeight) - batched into 2 fill calls
-    if (showVol) {
-      let maxVol = 0;
-      for (let i = startIdx; i <= endIdx; i++) {
-        if (list[i].volume > maxVol) maxVol = list[i].volume;
-      }
-      if (maxVol > 0) {
-        const volMaxH = plotHeight * 0.18;
-        const barW = Math.max(1, Math.floor(vp.barSpacing * 0.7));
-        const halfW = Math.floor(barW / 2);
-
-        ctx.fillStyle = 'rgba(8, 153, 129, 0.28)';
-        ctx.beginPath();
-        for (let i = startIdx; i <= endIdx; i++) {
-          const c = list[i];
-          if (c.close < c.open) continue;
-          const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
-          const vh = Math.max(1, (c.volume / maxVol) * volMaxH);
-          ctx.rect(cx - halfW, plotHeight - vh, barW, vh);
-        }
-        ctx.fill();
-
-        ctx.fillStyle = 'rgba(242, 54, 69, 0.28)';
-        ctx.beginPath();
-        for (let i = startIdx; i <= endIdx; i++) {
-          const c = list[i];
-          if (c.close >= c.open) continue;
-          const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
-          const vh = Math.max(1, (c.volume / maxVol) * volMaxH);
-          ctx.rect(cx - halfW, plotHeight - vh, barW, vh);
-        }
-        ctx.fill();
+      } catch {
+        // Fallback below
       }
     }
-
-    // 4. Candlesticks - batched into 4 GPU draw calls (bull wicks, bull bodies, bear wicks, bear bodies)
-    const bodyWidth =
-      vp.barSpacing >= 4
-        ? Math.max(1, Math.floor(vp.barSpacing * 0.72))
-        : Math.max(1, Math.floor(vp.barSpacing * 0.65));
-    const oddWidth = bodyWidth % 2 === 0 && bodyWidth > 2 ? bodyWidth - 1 : bodyWidth;
-    const halfBody = Math.floor(oddWidth / 2);
-
-    ctx.lineWidth = 1;
-
-    // Bullish candles
-    ctx.strokeStyle = '#089981';
-    ctx.beginPath();
-    for (let i = startIdx; i <= endIdx; i++) {
-      const c = list[i];
-      if (c.close < c.open) continue;
-      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
-      const yHigh = Math.round(priceToY(c.high, priceMin, priceMax, plotHeight));
-      const yLow = Math.round(priceToY(c.low, priceMin, priceMax, plotHeight));
-      ctx.moveTo(cx + 0.5, yHigh);
-      ctx.lineTo(cx + 0.5, yLow);
-    }
-    ctx.stroke();
-
-    ctx.fillStyle = '#089981';
-    ctx.beginPath();
-    for (let i = startIdx; i <= endIdx; i++) {
-      const c = list[i];
-      if (c.close < c.open) continue;
-      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
-      const yOpen = priceToY(c.open, priceMin, priceMax, plotHeight);
-      const yClose = priceToY(c.close, priceMin, priceMax, plotHeight);
-      const top = Math.round(Math.min(yOpen, yClose));
-      const bot = Math.round(Math.max(yOpen, yClose));
-      ctx.rect(cx - halfBody, top, oddWidth, Math.max(1, bot - top));
-    }
-    ctx.fill();
-
-    // Bearish candles
-    ctx.strokeStyle = '#F23645';
-    ctx.beginPath();
-    for (let i = startIdx; i <= endIdx; i++) {
-      const c = list[i];
-      if (c.close >= c.open) continue;
-      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
-      const yHigh = Math.round(priceToY(c.high, priceMin, priceMax, plotHeight));
-      const yLow = Math.round(priceToY(c.low, priceMin, priceMax, plotHeight));
-      ctx.moveTo(cx + 0.5, yHigh);
-      ctx.lineTo(cx + 0.5, yLow);
-    }
-    ctx.stroke();
-
-    ctx.fillStyle = '#F23645';
-    ctx.beginPath();
-    for (let i = startIdx; i <= endIdx; i++) {
-      const c = list[i];
-      if (c.close >= c.open) continue;
-      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
-      const yOpen = priceToY(c.open, priceMin, priceMax, plotHeight);
-      const yClose = priceToY(c.close, priceMin, priceMax, plotHeight);
-      const top = Math.round(Math.min(yOpen, yClose));
-      const bot = Math.round(Math.max(yOpen, yClose));
-      ctx.rect(cx - halfBody, top, oddWidth, Math.max(1, bot - top));
-    }
-    ctx.fill();
-
-    // 5. Latest Close Line & Bid/Ask Price Lines
-    const latestBar = list[list.length - 1];
-    const latestY = Math.floor(priceToY(latestBar.close, priceMin, priceMax, plotHeight)) + 0.5;
-    const latestColor = latestBar.close >= latestBar.open ? '#089981' : '#F23645';
-
-    ctx.save();
-    ctx.setLineDash([4, 3]);
-    ctx.strokeStyle = latestColor;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, latestY);
-    ctx.lineTo(plotWidth, latestY);
-    ctx.stroke();
-
-    const curQuote = quoteRef.current;
-    if (showBA && curQuote && curQuote.instrument === curSpec.id && curQuote.bid > 0) {
-      const bidY = Math.floor(priceToY(curQuote.bid, priceMin, priceMax, plotHeight)) + 0.5;
-      const askY = Math.floor(priceToY(curQuote.ask, priceMin, priceMax, plotHeight)) + 0.5;
-      ctx.strokeStyle = '#F23645';
-      ctx.beginPath();
-      ctx.moveTo(0, bidY);
-      ctx.lineTo(plotWidth, bidY);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#2962FF';
-      ctx.beginPath();
-      ctx.moveTo(0, askY);
-      ctx.lineTo(plotWidth, askY);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // 6. Committed Drawings inside plot area (0ms frame-locked with candlesticks)
-    const activeDrag = drawingDragRef.current;
-    drawDrawingsOnCanvas({
-      ctx,
-      drawings: propsRef.current.drawings,
-      overridePoints: activeDrag ? { id: activeDrag.id, points: activeDrag.currentPoints } : null,
-      selectedId: propsRef.current.selectedDrawingId,
-      activeToolIsCursor: propsRef.current.activeTool === 'cursor',
-      drawingsHidden: propsRef.current.drawingsHidden,
-      theme: curTheme,
-      candles: list,
-      tfSeconds: curTfSec,
-      spec: curSpec,
-      plotWidth,
-      plotHeight,
-      barSpacing: vp.barSpacing,
-      rightOffset: vp.rightOffset,
-      priceMin,
-      priceMax,
-    });
-
-    ctx.restore(); // End plot area clip
-
-    // 7. Right Price Axis & Bottom Time Axis Backgrounds + Borders
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(plotWidth, 0, PRICE_AXIS_WIDTH, height);
-    ctx.fillRect(0, plotHeight, width, TIME_AXIS_HEIGHT);
-
-    ctx.strokeStyle = borderColor;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(plotWidth + 0.5, 0);
-    ctx.lineTo(plotWidth + 0.5, plotHeight);
-    ctx.moveTo(0, plotHeight + 0.5);
-    ctx.lineTo(width, plotHeight + 0.5);
-    ctx.stroke();
-
-    // Right Price Axis Labels
-    ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = axisTextColor;
-
-    for (const p of priceTicks) {
-      const y = priceToY(p, priceMin, priceMax, plotHeight);
-      if (y < 10 || y > plotHeight - 10) continue;
-      ctx.fillText(p.toFixed(curSpec.decimals), plotWidth + 8, y);
-    }
-
-    // Price Axis Pill Badges (Bid/Ask, Last Close)
-    const drawPricePill = (price: number, fill: string, textColor = '#FFFFFF') => {
-      const y = priceToY(price, priceMin, priceMax, plotHeight);
-      if (y < 0 || y > plotHeight) return;
-      const boxH = 18;
-      const boxY = clamp(Math.round(y - boxH / 2), 1, plotHeight - boxH - 1);
-      ctx.fillStyle = fill;
-      ctx.fillRect(plotWidth + 1, boxY, PRICE_AXIS_WIDTH - 2, boxH);
-      ctx.fillStyle = textColor;
-      ctx.fillText(price.toFixed(curSpec.decimals), plotWidth + 8, boxY + boxH / 2 + 0.5);
-    };
-
-    if (showBA && curQuote && curQuote.instrument === curSpec.id && curQuote.bid > 0) {
-      drawPricePill(curQuote.bid, '#F23645');
-      drawPricePill(curQuote.ask, '#2962FF');
-    }
-    drawPricePill(latestBar.close, latestColor);
-
-    // Bottom Time Axis Labels
-    ctx.fillStyle = axisTextColor;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const mark of timeGridMarks) {
-      if (mark.x < 28 || mark.x > plotWidth - 28) continue;
-      const label = formatAxisTimeLabel(mark.time, curTfSec, mark.showDate);
-      ctx.fillText(label, mark.x, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
-    }
-
-    ctx.restore();
-    drawCrosshairFrame();
-  }, [getCurrentPriceBounds, drawCrosshairFrame]);
-
-  const scheduleDraw = useCallback(() => {
-    if (rafPendingRef.current !== null) return;
-    rafPendingRef.current = window.requestAnimationFrame(drawFrame);
-  }, [drawFrame]);
-
-  // Reset initial zoom when dataset key changes or first data arrives
-  useEffect(() => {
-    const key = `${instrument}:${timeframe}`;
-    if (lastDatasetKeyRef.current !== key) {
-      lastDatasetKeyRef.current = key;
-      hadDataRef.current = false;
-      viewportRef.current = {
-        barSpacing: 7,
-        rightOffset: 10,
-        autoScale: true,
-        manualPriceMin: 0,
-        manualPriceMax: 1,
-      };
-    }
-
-    if (orderedCandles.length > 0 && !hadDataRef.current) {
-      hadDataRef.current = true;
-      viewportRef.current.barSpacing = 7;
-      viewportRef.current.rightOffset = 10;
-      viewportRef.current.autoScale = true;
-    }
-
-    scheduleDraw();
-    notifyViewportListeners();
-  }, [instrument, timeframe, orderedCandles, scheduleDraw, notifyViewportListeners]);
-
-  // Redraw canvas when visual overlays/props update
-  useEffect(() => {
-    scheduleDraw();
-  }, [
-    quote,
-    theme,
-    showVolume,
-    showBidAsk,
-    magnetEnabled,
-    drawings,
-    selectedDrawingId,
-    activeTool,
-    drawingsHidden,
-    drawingsLocked,
-    scheduleDraw,
-  ]);
-
-  // Observe container resize & sync cached rect
-  useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
-    const syncRect = () => {
-      const rect = el.getBoundingClientRect();
-      rectRef.current = { left: rect.left, top: rect.top };
-      sizeRef.current = { width: Math.floor(rect.width), height: Math.floor(rect.height) };
+    const w = el ? el.clientWidth : 800;
+    const h = el ? el.clientHeight : 500;
+    return {
+      width: Math.max(50, w - PRICE_AXIS_WIDTH),
+      height: Math.max(50, h - TIME_AXIS_HEIGHT),
     };
-    syncRect();
-    scheduleDraw();
+  }, []);
 
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.floor(entry.contentRect.width);
-        const h = Math.floor(entry.contentRect.height);
-        if (w > 0 && h > 0) {
-          const rect = el.getBoundingClientRect();
-          rectRef.current = { left: rect.left, top: rect.top };
-          sizeRef.current = { width: w, height: h };
-          scheduleDraw();
-          notifyViewportListeners();
-        }
-      }
-    });
-    observer.observe(el);
-    window.addEventListener('resize', syncRect);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', syncRect);
-      if (rafPendingRef.current !== null) {
-        window.cancelAnimationFrame(rafPendingRef.current);
-      }
-      if (crosshairRafRef.current !== null) {
-        window.cancelAnimationFrame(crosshairRafRef.current);
-      }
-      if (viewportNotifyRafRef.current !== null) {
-        window.cancelAnimationFrame(viewportNotifyRafRef.current);
-      }
-      if (hoverRafRef.current !== null) {
-        window.cancelAnimationFrame(hoverRafRef.current);
-      }
-    };
-  }, [scheduleDraw, notifyViewportListeners]);
-
-  const scheduleHoverBar = useCallback((bar: HoveredCandleInfo | null) => {
-    pendingHoverBarRef.current = bar;
-    if (hoverRafRef.current !== null) return;
-    hoverRafRef.current = window.requestAnimationFrame(() => {
-      hoverRafRef.current = null;
-      const next = pendingHoverBarRef.current;
-      if (next !== undefined) {
-        propsRef.current.onHoverBar(next);
-      }
-    });
+  const projectPoint = useCallback((pt: DrawingPoint): { x: number; y: number } | null => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    const list = candlesRef.current;
+    if (!chart || !series || list.length === 0) return null;
+    const logical = timeToLogical(list, pt.time, propsRef.current.tfSeconds);
+    if (logical === null) return null;
+    const x = chart.timeScale().logicalToCoordinate(logical as Logical);
+    const y = series.priceToCoordinate(pt.price);
+    if (x === null || y === null) return null;
+    return { x, y };
   }, []);
 
   const plotXYToChartPoint = useCallback(
     (x: number, y: number, applyMagnet: boolean): DrawingPoint | null => {
+      const chart = chartRef.current;
+      const series = candleSeriesRef.current;
       const list = candlesRef.current;
-      if (list.length === 0) return null;
-      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-      const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
-      const vp = viewportRef.current;
-      const logical = xToLogical(x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+      if (!chart || !series || list.length === 0) return null;
+
+      const timeScale = chart.timeScale();
+      const logical = timeScale.coordinateToLogical(x);
+      if (logical === null) return null;
       const time = logicalToTime(list, logical, propsRef.current.tfSeconds);
       if (time === null) return null;
-      const { priceMin, priceMax } = computedPriceBoundsRef.current;
-      let price = yToPrice(y, priceMin, priceMax, plotHeight);
+
+      const rawPrice = series.coordinateToPrice(y);
+      if (rawPrice === null) return null;
+      let price = Number(rawPrice);
 
       if (applyMagnet) {
         const idx = findNearestCandleIndex(list, time);
         const bar = list[idx];
         const barLogical = timeToLogical(list, bar.time, propsRef.current.tfSeconds);
         if (barLogical !== null) {
-          const barX = logicalToX(barLogical, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-          if (Math.abs(barX - x) < 28) {
+          const barX = timeScale.logicalToCoordinate(barLogical as Logical);
+          if (barX !== null && Math.abs(barX - x) < 28) {
             const candidates = [bar.open, bar.high, bar.low, bar.close];
             let bestPrice = price;
             let bestDist = 24;
             for (const cand of candidates) {
-              const cy = priceToY(cand, priceMin, priceMax, plotHeight);
-              const dist = Math.abs(cy - y);
-              if (dist < bestDist) {
-                bestDist = dist;
-                bestPrice = cand;
+              const cy = series.priceToCoordinate(cand);
+              if (cy !== null) {
+                const dist = Math.abs(cy - y);
+                if (dist < bestDist) {
+                  bestDist = dist;
+                  bestPrice = cand;
+                }
               }
             }
             price = bestPrice;
           }
         }
       }
+
       return { time, price };
     },
     []
   );
 
-  const updateCrosshairByClient = useCallback(
-    (clientX: number, clientY: number, active: boolean) => {
-      if (interactionRef.current || drawingDragRef.current) {
-        return;
-      }
-      if (!active || !containerRef.current) {
-        if (crosshairRef.current.active) {
-          crosshairRef.current.active = false;
-          scheduleCrosshairDraw();
-        }
-        if (lastHoverTimeRef.current !== null) {
-          lastHoverTimeRef.current = null;
-          scheduleHoverBar(null);
-        }
-        return;
-      }
-      const x = clientX - rectRef.current.left;
-      const y = clientY - rectRef.current.top;
-      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-      const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+  // Initialize TradingView Lightweight Charts instance once
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
 
-      if (x > plotWidth && y <= plotHeight) {
-        setCursor('ns-resize');
-      } else if (y > plotHeight && x <= plotWidth) {
-        setCursor('ew-resize');
-      } else if (
-        x >= 0 &&
-        x <= plotWidth &&
-        y >= 0 &&
-        y <= plotHeight &&
-        propsRef.current.activeTool === 'cursor' &&
-        !propsRef.current.drawingsHidden &&
-        propsRef.current.drawings.length > 0
-      ) {
-        const { priceMin, priceMax } = computedPriceBoundsRef.current;
-        const hitCtx = {
-          drawings: propsRef.current.drawings,
-          selectedId: propsRef.current.selectedDrawingId,
-          drawingsHidden: propsRef.current.drawingsHidden,
-          drawingsLocked: propsRef.current.drawingsLocked,
-          candles: candlesRef.current,
-          tfSeconds: propsRef.current.tfSeconds,
-          plotWidth,
-          plotHeight,
-          barSpacing: viewportRef.current.barSpacing,
-          rightOffset: viewportRef.current.rightOffset,
-          priceMin,
-          priceMax,
-        };
-        const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
-        if (anchorHit) {
-          setCursor(anchorHit.cursor);
-        } else {
-          const itemHit = hitTestDrawings(x, y, hitCtx);
-          setCursor(itemHit ? itemHit.cursor : 'crosshair');
-        }
-      } else {
-        setCursor('crosshair');
-      }
+    const init = propsRef.current;
+    const isDark = init.theme === 'dark';
 
-      if (x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight) {
-        const prev = crosshairRef.current;
-        if (!prev.active || prev.x !== x || prev.y !== y) {
-          crosshairRef.current = { x, y, active: true };
-          scheduleCrosshairDraw();
-        }
-
-        const list = candlesRef.current;
-        if (list.length > 0) {
-          const logical = xToLogical(
-            x,
-            list.length,
-            plotWidth,
-            viewportRef.current.barSpacing,
-            viewportRef.current.rightOffset
+    const chart = createChart(container, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: isDark ? '#0B0E14' : '#F8FAFC' },
+        textColor: isDark ? '#8693A6' : '#475569',
+        fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+        fontSize: 11,
+        attributionLogo: false,
+      },
+      rightPriceScale: {
+        visible: true,
+        borderColor: isDark ? '#1E2634' : '#CBD5E1',
+        minimumWidth: PRICE_AXIS_WIDTH,
+        scaleMargins: {
+          top: clamp(init.settings.topMarginPercent, 0, 40) / 100,
+          bottom: clamp(init.settings.bottomMarginPercent, 0, 40) / 100,
+        },
+      },
+      timeScale: {
+        visible: true,
+        borderColor: isDark ? '#1E2634' : '#CBD5E1',
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: init.settings.rightMarginBars,
+        barSpacing: 7,
+        minBarSpacing: 1.5,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatTickMark(time, tickMarkType, propsRef.current.settings.timezone),
+      },
+      grid: {
+        vertLines: {
+          visible: init.settings.gridMode === 'both' || init.settings.gridMode === 'vertical',
+          color: isDark ? 'rgba(134, 147, 166, 0.08)' : 'rgba(15, 23, 42, 0.06)',
+        },
+        horzLines: {
+          visible: init.settings.gridMode === 'both' || init.settings.gridMode === 'horizontal',
+          color: isDark ? 'rgba(134, 147, 166, 0.08)' : 'rgba(15, 23, 42, 0.06)',
+        },
+      },
+      crosshair: {
+        mode: init.magnetEnabled ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+        vertLine: {
+          color: hexToRgba(init.settings.crosshairColor, isDark ? 0.65 : 0.72),
+          width: 1,
+          style: mapCrosshairStyle(init.settings.crosshairStyle),
+          labelBackgroundColor: isDark ? '#1E2634' : '#334155',
+        },
+        horzLine: {
+          color: hexToRgba(init.settings.crosshairColor, isDark ? 0.65 : 0.72),
+          width: 1,
+          style: mapCrosshairStyle(init.settings.crosshairStyle),
+          labelBackgroundColor: isDark ? '#1E2634' : '#334155',
+        },
+      },
+      kineticScroll: {
+        mouse: true,
+        touch: true,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
+      },
+      localization: {
+        priceFormatter: (price: number) => price.toFixed(propsRef.current.spec.decimals),
+        timeFormatter: (time: Time) => {
+          if (typeof time !== 'number') return '';
+          return formatCrosshairTimeLabel(
+            time,
+            propsRef.current.tfSeconds,
+            propsRef.current.settings.timezone
           );
-          const idx = Math.round(logical);
-          if (idx >= 0 && idx < list.length) {
-            const bar = list[idx];
-            if (lastHoverTimeRef.current !== bar.time) {
-              lastHoverTimeRef.current = bar.time;
-              scheduleHoverBar({
-                open: bar.open,
-                high: bar.high,
-                low: bar.low,
-                close: bar.close,
-                volume: bar.volume,
-                time: bar.time,
-              });
-            }
-          } else if (lastHoverTimeRef.current !== null) {
-            lastHoverTimeRef.current = null;
-            scheduleHoverBar(null);
-          }
-        }
-      } else {
-        if (crosshairRef.current.active) {
-          crosshairRef.current = { x, y, active: false };
-          scheduleCrosshairDraw();
-        }
+        },
+      },
+    });
+
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: init.settings.bullBodyColor,
+      downColor: init.settings.bearBodyColor,
+      wickUpColor: init.settings.bullWickColor,
+      wickDownColor: init.settings.bearWickColor,
+      borderVisible: init.settings.showCandleBorders,
+      borderUpColor: init.settings.bullBorderColor,
+      borderDownColor: init.settings.bearBorderColor,
+      priceLineVisible: init.settings.showLastPriceLine,
+      lastValueVisible: init.settings.showLastPriceLabel,
+      priceFormat: {
+        type: 'price',
+        precision: init.spec.decimals,
+        minMove: init.spec.minMove,
+      },
+    });
+
+    const volumeSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'volume',
+      lastValueVisible: false,
+      priceLineVisible: false,
+      visible: init.showVolume,
+    });
+    chart.priceScale('volume').applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 },
+    });
+
+    const watermark = createTextWatermark(chart.panes()[0], {
+      visible: init.settings.showWatermark,
+      horzAlign: 'center',
+      vertAlign: 'center',
+      lines: [
+        {
+          text: `${init.spec.symbol} · ${init.timeframe}`,
+          color: isDark ? 'rgba(230, 236, 245, 0.05)' : 'rgba(15, 23, 42, 0.05)',
+          fontSize: 42,
+          fontStyle: 'bold',
+          fontFamily: '"Plus Jakarta Sans", system-ui, sans-serif',
+        },
+      ],
+    });
+
+    const primitive = new DrawingsPrimitive({
+      drawings: init.drawings,
+      overridePoints: null,
+      selectedId: init.selectedDrawingId,
+      activeToolIsCursor: init.activeTool === 'cursor',
+      drawingsHidden: init.drawingsHidden,
+      theme: init.theme,
+      candles: candlesRef.current,
+      tfSeconds: init.tfSeconds,
+      spec: init.spec,
+      showHighLowLines: init.settings.showHighLowLines,
+      showCountdown: init.settings.showCountdown,
+      showLastPriceLabel: init.settings.showLastPriceLabel,
+    });
+    candleSeries.attachPrimitive(primitive);
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+    watermarkRef.current = watermark;
+    primitiveRef.current = primitive;
+
+    const handleLogicalRangeChange = (range: { from: number; to: number } | null) => {
+      if (range && range.from < 30 && candlesRef.current.length > 0) {
+        propsRef.current.onNeedMoreHistory?.();
+      }
+      notifyViewportListeners();
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
+
+    const handleCrosshairMove = (param: {
+      time?: Time;
+      logical?: Logical;
+      point?: { x: number; y: number };
+    }) => {
+      const list = candlesRef.current;
+      if (!param.point || param.logical === undefined || list.length === 0) {
         if (lastHoverTimeRef.current !== null) {
           lastHoverTimeRef.current = null;
-          scheduleHoverBar(null);
+          propsRef.current.onHoverBar(null);
+        }
+        return;
+      }
+
+      const idx = Math.round(param.logical);
+      if (idx >= 0 && idx < list.length) {
+        const bar = list[idx];
+        if (lastHoverTimeRef.current !== bar.time) {
+          lastHoverTimeRef.current = bar.time;
+          propsRef.current.onHoverBar({
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+            time: bar.time,
+          });
+        }
+      } else if (lastHoverTimeRef.current !== null) {
+        lastHoverTimeRef.current = null;
+        propsRef.current.onHoverBar(null);
+      }
+    };
+    chart.subscribeCrosshairMove(handleCrosshairMove);
+
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
+      chart.unsubscribeCrosshairMove(handleCrosshairMove);
+      if (viewportNotifyRafRef.current !== null) {
+        window.cancelAnimationFrame(viewportNotifyRafRef.current);
+      }
+      candleSeries.detachPrimitive(primitive);
+      watermark.detach();
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+      watermarkRef.current = null;
+      primitiveRef.current = null;
+      bidLineRef.current = null;
+      askLineRef.current = null;
+    };
+  }, [notifyViewportListeners]);
+
+  // Sync Chart, Series, Watermark, Margins, Crosshair, and Timezone options when props/settings change
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    const watermark = watermarkRef.current;
+    if (!chart || !candleSeries || !volumeSeries) return;
+
+    const isDark = theme === 'dark';
+    const borderColor = isDark ? '#1E2634' : '#CBD5E1';
+    const gridColor = isDark ? 'rgba(134, 147, 166, 0.08)' : 'rgba(15, 23, 42, 0.06)';
+
+    chart.applyOptions({
+      layout: {
+        background: { type: ColorType.Solid, color: isDark ? '#0B0E14' : '#F8FAFC' },
+        textColor: isDark ? '#8693A6' : '#475569',
+      },
+      rightPriceScale: {
+        borderColor,
+        scaleMargins: {
+          top: clamp(settings.topMarginPercent, 0, 40) / 100,
+          bottom: clamp(settings.bottomMarginPercent, 0, 40) / 100,
+        },
+      },
+      timeScale: {
+        borderColor,
+        rightOffset: settings.rightMarginBars,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+          formatTickMark(time, tickMarkType, settings.timezone),
+      },
+      grid: {
+        vertLines: {
+          visible: settings.gridMode === 'both' || settings.gridMode === 'vertical',
+          color: gridColor,
+        },
+        horzLines: {
+          visible: settings.gridMode === 'both' || settings.gridMode === 'horizontal',
+          color: gridColor,
+        },
+      },
+      crosshair: {
+        mode: magnetEnabled ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+        vertLine: {
+          color: hexToRgba(settings.crosshairColor, isDark ? 0.65 : 0.72),
+          style: mapCrosshairStyle(settings.crosshairStyle),
+          labelBackgroundColor: isDark ? '#1E2634' : '#334155',
+        },
+        horzLine: {
+          color: hexToRgba(settings.crosshairColor, isDark ? 0.65 : 0.72),
+          style: mapCrosshairStyle(settings.crosshairStyle),
+          labelBackgroundColor: isDark ? '#1E2634' : '#334155',
+        },
+      },
+      localization: {
+        priceFormatter: (price: number) => price.toFixed(spec.decimals),
+        timeFormatter: (time: Time) => {
+          if (typeof time !== 'number') return '';
+          return formatCrosshairTimeLabel(time, tfSeconds, settings.timezone);
+        },
+      },
+    });
+
+    if (prevRightMarginRef.current !== settings.rightMarginBars) {
+      prevRightMarginRef.current = settings.rightMarginBars;
+      chart.timeScale().scrollToPosition(settings.rightMarginBars, false);
+    }
+
+    candleSeries.applyOptions({
+      upColor: settings.bullBodyColor,
+      downColor: settings.bearBodyColor,
+      wickUpColor: settings.bullWickColor,
+      wickDownColor: settings.bearWickColor,
+      borderVisible: settings.showCandleBorders,
+      borderUpColor: settings.bullBorderColor,
+      borderDownColor: settings.bearBorderColor,
+      priceLineVisible: settings.showLastPriceLine,
+      lastValueVisible: settings.showLastPriceLabel,
+      priceFormat: {
+        type: 'price',
+        precision: spec.decimals,
+        minMove: spec.minMove,
+      },
+    });
+
+    volumeSeries.applyOptions({
+      visible: showVolume,
+    });
+
+    watermark?.applyOptions({
+      visible: settings.showWatermark,
+      lines: [
+        {
+          text: `${spec.symbol} · ${timeframe}`,
+          color: isDark ? 'rgba(230, 236, 245, 0.05)' : 'rgba(15, 23, 42, 0.05)',
+          fontSize: 42,
+          fontStyle: 'bold',
+          fontFamily: '"Plus Jakarta Sans", system-ui, sans-serif',
+        },
+      ],
+    });
+  }, [theme, showVolume, magnetEnabled, settings, spec, timeframe, tfSeconds]);
+
+  // Re-color volume bars smoothly if user customizes volume colors in Settings
+  useEffect(() => {
+    const volumeSeries = volumeSeriesRef.current;
+    const list = candlesRef.current;
+    if (!volumeSeries || list.length === 0) return;
+
+    const bullVol = hexToRgba(settings.bullVolumeColor, 0.34);
+    const bearVol = hexToRgba(settings.bearVolumeColor, 0.34);
+    const vData: HistogramData<Time>[] = list.map((c) => ({
+      time: c.time as UTCTimestamp,
+      value: c.volume,
+      color: c.close >= c.open ? bullVol : bearVol,
+    }));
+    volumeSeries.setData(vData);
+  }, [settings.bullVolumeColor, settings.bearVolumeColor]);
+
+  // Sync Bid / Ask horizontal price lines
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) return;
+
+    const shouldShow =
+      showBidAsk && quote !== null && quote.instrument === instrument && quote.bid > 0;
+
+    if (!shouldShow || !quote) {
+      if (bidLineRef.current) {
+        candleSeries.removePriceLine(bidLineRef.current);
+        bidLineRef.current = null;
+      }
+      if (askLineRef.current) {
+        candleSeries.removePriceLine(askLineRef.current);
+        askLineRef.current = null;
+      }
+      return;
+    }
+
+    if (!bidLineRef.current) {
+      bidLineRef.current = candleSeries.createPriceLine({
+        price: quote.bid,
+        color: settings.bidLineColor,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: 'Bid',
+      });
+    } else {
+      bidLineRef.current.applyOptions({
+        price: quote.bid,
+        color: settings.bidLineColor,
+      });
+    }
+
+    if (!askLineRef.current) {
+      askLineRef.current = candleSeries.createPriceLine({
+        price: quote.ask,
+        color: settings.askLineColor,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: 'Ask',
+      });
+    } else {
+      askLineRef.current.applyOptions({
+        price: quote.ask,
+        color: settings.askLineColor,
+      });
+    }
+  }, [quote, instrument, showBidAsk, settings.bidLineColor, settings.askLineColor]);
+
+  // Sync DrawingsPrimitive state + 1s countdown ticker
+  useEffect(() => {
+    primitiveRef.current?.setState({
+      drawings,
+      selectedId: selectedDrawingId,
+      activeToolIsCursor: activeTool === 'cursor',
+      drawingsHidden,
+      theme,
+      candles: orderedCandles,
+      tfSeconds,
+      spec,
+      showHighLowLines: settings.showHighLowLines,
+      showCountdown: settings.showCountdown,
+      showLastPriceLabel: settings.showLastPriceLabel,
+    });
+  }, [
+    drawings,
+    selectedDrawingId,
+    activeTool,
+    drawingsHidden,
+    theme,
+    orderedCandles,
+    tfSeconds,
+    spec,
+    settings.showHighLowLines,
+    settings.showCountdown,
+    settings.showLastPriceLabel,
+  ]);
+
+  useEffect(() => {
+    if (!settings.showCountdown) return;
+    const id = window.setInterval(() => {
+      primitiveRef.current?.requestUpdate();
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [settings.showCountdown]);
+
+  // Sync Candles & Volume data efficiently (O(1) update on live ticks, preserve scroll position across timeframe switches)
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    if (!chart || !candleSeries || !volumeSeries) return;
+
+    const prevKey = lastSeriesKeyRef.current;
+    const instrumentChanged = prevKey.instrument !== instrument;
+    const timeframeChanged = prevKey.timeframe !== timeframe;
+
+    if (instrumentChanged) {
+      lastSeriesKeyRef.current = { instrument, timeframe };
+      pendingTimeframeRestoreRef.current = null;
+      needsInitialResetRef.current = true;
+      prevBarsMetaRef.current = null;
+      prevCandlesObjRef.current = orderedCandles;
+
+      if (orderedCandles.length === 0) {
+        candleSeries.setData([]);
+        volumeSeries.setData([]);
+        notifyViewportListeners();
+        return;
+      }
+    } else if (timeframeChanged) {
+      if (!pendingTimeframeRestoreRef.current && prevBarsMetaRef.current !== null) {
+        pendingTimeframeRestoreRef.current = {
+          scrollPos: chart.timeScale().scrollPosition(),
+          barSpacing: chart.timeScale().options().barSpacing,
+        };
+      }
+      lastSeriesKeyRef.current = { instrument, timeframe };
+      // While the new timeframe candles are still loading, keep old chart & axes visible until new data arrives
+      if (orderedCandles === prevCandlesObjRef.current) {
+        return;
+      }
+    }
+
+    if (orderedCandles === prevCandlesObjRef.current && prevBarsMetaRef.current !== null) {
+      return;
+    }
+
+    if (orderedCandles.length === 0) {
+      prevCandlesObjRef.current = orderedCandles;
+      prevBarsMetaRef.current = null;
+      candleSeries.setData([]);
+      volumeSeries.setData([]);
+      notifyViewportListeners();
+      return;
+    }
+
+    const bullVol = hexToRgba(propsRef.current.settings.bullVolumeColor, 0.34);
+    const bearVol = hexToRgba(propsRef.current.settings.bearVolumeColor, 0.34);
+
+    const firstTime = orderedCandles[0].time;
+    const lastTime = orderedCandles[orderedCandles.length - 1].time;
+    const len = orderedCandles.length;
+    const prevMeta = prevBarsMetaRef.current;
+    const prevRendered = prevCandlesObjRef.current;
+
+    const prevPenultimateIdx = prevMeta ? prevMeta.length - 2 : -1;
+    const penultimateUnchanged =
+      prevMeta !== null &&
+      prevRendered !== null &&
+      (prevPenultimateIdx < 0 ||
+        (len > prevPenultimateIdx &&
+          orderedCandles[prevPenultimateIdx] === prevRendered[prevPenultimateIdx]));
+
+    const isIncrementalLiveUpdate =
+      !instrumentChanged &&
+      !timeframeChanged &&
+      pendingTimeframeRestoreRef.current === null &&
+      prevMeta !== null &&
+      penultimateUnchanged &&
+      firstTime === prevMeta.firstTime &&
+      len >= prevMeta.length &&
+      len <= prevMeta.length + 2 &&
+      orderedCandles[prevMeta.length - 1].time >= prevMeta.lastTime;
+
+    if (isIncrementalLiveUpdate && prevMeta) {
+      let currentLastSeriesTime = prevMeta.lastTime;
+      const startUpdateIdx = prevMeta.length - 1;
+      for (let i = startUpdateIdx; i < len; i++) {
+        const c = orderedCandles[i];
+        if (c.time < currentLastSeriesTime) continue;
+        currentLastSeriesTime = c.time;
+        candleSeries.update({
+          time: c.time as UTCTimestamp,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        });
+        volumeSeries.update({
+          time: c.time as UTCTimestamp,
+          value: c.volume,
+          color: c.close >= c.open ? bullVol : bearVol,
+        });
+      }
+      prevCandlesObjRef.current = orderedCandles;
+      prevBarsMetaRef.current = { firstTime, lastTime, length: len };
+      notifyViewportListeners();
+      return;
+    }
+
+    prevCandlesObjRef.current = orderedCandles;
+
+    const isHistoryPrepend =
+      !instrumentChanged &&
+      !timeframeChanged &&
+      pendingTimeframeRestoreRef.current === null &&
+      prevMeta !== null &&
+      firstTime < prevMeta.firstTime;
+
+    const shouldPreserveRangeOnReset =
+      !instrumentChanged &&
+      !timeframeChanged &&
+      !pendingTimeframeRestoreRef.current &&
+      !needsInitialResetRef.current &&
+      !isHistoryPrepend &&
+      prevMeta !== null;
+
+    let savedHistoryRange: { from: number; to: number } | null = null;
+    let prependedCount = 0;
+    if (isHistoryPrepend && prevMeta) {
+      savedHistoryRange = chart.timeScale().getVisibleLogicalRange();
+      for (let i = 0; i < len; i++) {
+        if (orderedCandles[i].time < prevMeta.firstTime) {
+          prependedCount++;
+        } else {
+          break;
         }
       }
-    },
-    [scheduleCrosshairDraw, scheduleHoverBar, setCursor]
-  );
+    } else if (shouldPreserveRangeOnReset) {
+      savedHistoryRange = chart.timeScale().getVisibleLogicalRange();
+    }
 
-  const zoomAtClient = useCallback(
-    (clientX: number, _clientY: number, deltaX: number, deltaY: number) => {
-      if (!containerRef.current) return;
-      const x = clientX - rectRef.current.left;
-      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-      const list = candlesRef.current;
-      const vp = viewportRef.current;
+    const cData: CandlestickData<Time>[] = new Array(len);
+    const vData: HistogramData<Time>[] = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const c = orderedCandles[i];
+      cData[i] = {
+        time: c.time as UTCTimestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      };
+      vData[i] = {
+        time: c.time as UTCTimestamp,
+        value: c.volume,
+        color: c.close >= c.open ? bullVol : bearVol,
+      };
+    }
 
-      if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 2) {
-        vp.rightOffset = clamp(
-          vp.rightOffset + deltaX / vp.barSpacing,
-          -list.length + 5,
-          Math.max(20, (plotWidth / vp.barSpacing) * 0.85)
-        );
-      } else {
-        const cursorX = clamp(x, 0, plotWidth);
-        const anchorLogical = xToLogical(cursorX, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-        const zoomFactor = Math.exp(-deltaY * 0.0014);
-        const nextSpacing = clamp(vp.barSpacing * zoomFactor, 1.5, 48);
-        const lastIdx = Math.max(0, list.length - 1);
-        const newRightOffset =
-          (plotWidth - cursorX) / nextSpacing - (lastIdx - anchorLogical);
+    candleSeries.setData(cData);
+    volumeSeries.setData(vData);
+    prevBarsMetaRef.current = { firstTime, lastTime, length: len };
 
-        vp.barSpacing = nextSpacing;
-        vp.rightOffset = clamp(
-          newRightOffset,
-          -list.length + 5,
-          Math.max(20, (plotWidth / nextSpacing) * 0.85)
-        );
-      }
+    if (pendingTimeframeRestoreRef.current) {
+      const restore = pendingTimeframeRestoreRef.current;
+      pendingTimeframeRestoreRef.current = null;
+      chart.timeScale().applyOptions({ barSpacing: restore.barSpacing });
+      chart.timeScale().scrollToPosition(restore.scrollPos, false);
+      chart.priceScale('right').setAutoScale(true);
+    } else if (needsInitialResetRef.current) {
+      needsInitialResetRef.current = false;
+      const rightMargin = propsRef.current.settings.rightMarginBars;
+      chart.timeScale().applyOptions({ barSpacing: 7, rightOffset: rightMargin });
+      chart.timeScale().scrollToPosition(rightMargin, false);
+      chart.priceScale('right').setAutoScale(true);
+    } else if (isHistoryPrepend && savedHistoryRange && prependedCount > 0) {
+      chart.timeScale().setVisibleLogicalRange({
+        from: savedHistoryRange.from + prependedCount,
+        to: savedHistoryRange.to + prependedCount,
+      });
+    } else if (shouldPreserveRangeOnReset && savedHistoryRange) {
+      chart.timeScale().setVisibleLogicalRange(savedHistoryRange);
+    }
 
-      scheduleDraw();
-      notifyViewportListeners();
-    },
-    [scheduleDraw, notifyViewportListeners]
-  );
+    notifyViewportListeners();
+  }, [instrument, timeframe, orderedCandles, notifyViewportListeners]);
 
   // Expose unified coordinate API for DrawingCanvas & parent
   useImperativeHandle(
     ref,
     () => ({
       timeToCoordinate: (time: number) => {
+        const chart = chartRef.current;
         const list = candlesRef.current;
-        if (list.length === 0) return null;
-        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        if (!chart || list.length === 0) return null;
         const logical = timeToLogical(list, time, propsRef.current.tfSeconds);
         if (logical === null) return null;
-        return logicalToX(
-          logical,
-          list.length,
-          plotWidth,
-          viewportRef.current.barSpacing,
-          viewportRef.current.rightOffset
-        );
+        return chart.timeScale().logicalToCoordinate(logical as Logical);
       },
       coordinateToTime: (x: number) => {
+        const chart = chartRef.current;
         const list = candlesRef.current;
-        if (list.length === 0) return null;
-        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-        const logical = xToLogical(
-          x,
-          list.length,
-          plotWidth,
-          viewportRef.current.barSpacing,
-          viewportRef.current.rightOffset
-        );
+        if (!chart || list.length === 0) return null;
+        const logical = chart.timeScale().coordinateToLogical(x);
+        if (logical === null) return null;
         return logicalToTime(list, logical, propsRef.current.tfSeconds);
       },
       priceToCoordinate: (price: number) => {
-        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
-        const { priceMin, priceMax } = getCurrentPriceBounds();
-        return priceToY(price, priceMin, priceMax, plotHeight);
+        const series = candleSeriesRef.current;
+        if (!series) return null;
+        return series.priceToCoordinate(price);
       },
       coordinateToPrice: (y: number) => {
-        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
-        const { priceMin, priceMax } = getCurrentPriceBounds();
-        return yToPrice(y, priceMin, priceMax, plotHeight);
+        const series = candleSeriesRef.current;
+        if (!series) return null;
+        const p = series.coordinateToPrice(y);
+        return p === null ? null : Number(p);
       },
       subscribeViewportChange: (cb: () => void) => {
         listenersRef.current.add(cb);
@@ -1040,41 +1030,90 @@ export function CustomChartCanvas({
         };
       },
       resetZoom: () => {
-        viewportRef.current = {
-          barSpacing: 7,
-          rightOffset: 10,
-          autoScale: true,
-          manualPriceMin: 0,
-          manualPriceMax: 1,
-        };
-        scheduleDraw();
+        const chart = chartRef.current;
+        if (!chart) return;
+        const rightMargin = propsRef.current.settings.rightMarginBars;
+        chart.timeScale().applyOptions({ barSpacing: 7, rightOffset: rightMargin });
+        chart.timeScale().scrollToPosition(rightMargin, false);
+        chart.priceScale('right').setAutoScale(true);
         notifyViewportListeners();
       },
       setVisibleTimeRange: (fromTime: number, toTime: number) => {
+        const chart = chartRef.current;
         const list = candlesRef.current;
-        if (list.length === 0) return;
-        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        if (!chart || list.length === 0) return;
         const idxFrom = findNearestCandleIndex(list, fromTime);
         const idxTo = findNearestCandleIndex(list, toTime);
-        const barsCount = Math.max(8, idxTo - idxFrom + 1);
-        const newSpacing = clamp((plotWidth * 0.92) / barsCount, 1.5, 48);
-        const lastIdx = list.length - 1;
-        const rightBars = Math.max(4, (plotWidth * 0.06) / newSpacing) - (lastIdx - idxTo);
-        viewportRef.current.barSpacing = newSpacing;
-        viewportRef.current.rightOffset = rightBars;
-        viewportRef.current.autoScale = true;
-        scheduleDraw();
+        chart.timeScale().setVisibleLogicalRange({
+          from: idxFrom,
+          to: idxTo + propsRef.current.settings.rightMarginBars,
+        });
+        chart.priceScale('right').setAutoScale(true);
         notifyViewportListeners();
       },
-      updateCrosshair: updateCrosshairByClient,
-      zoomAtClientPos: zoomAtClient,
+      updateCrosshair: (clientX: number, clientY: number, active: boolean) => {
+        const chart = chartRef.current;
+        const series = candleSeriesRef.current;
+        const el = containerRef.current;
+        if (!chart || !series || !el) return;
+        if (!active) {
+          chart.clearCrosshairPosition();
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const list = candlesRef.current;
+        if (list.length === 0) return;
+        const logical = chart.timeScale().coordinateToLogical(x);
+        const price = series.coordinateToPrice(y);
+        if (logical === null || price === null) return;
+        const clampedIdx = clamp(Math.round(logical), 0, list.length - 1);
+        chart.setCrosshairPosition(
+          Number(price),
+          list[clampedIdx].time as UTCTimestamp,
+          series
+        );
+      },
+      zoomAtClientPos: (clientX: number, _clientY: number, deltaX: number, deltaY: number) => {
+        const chart = chartRef.current;
+        const el = containerRef.current;
+        if (!chart || !el) return;
+        const timeScale = chart.timeScale();
+        const range = timeScale.getVisibleLogicalRange();
+        if (!range) return;
+
+        if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 2) {
+          const barSpacing = timeScale.options().barSpacing || 7;
+          const shift = deltaX / barSpacing;
+          timeScale.setVisibleLogicalRange({
+            from: range.from + shift,
+            to: range.to + shift,
+          });
+        } else {
+          const rect = el.getBoundingClientRect();
+          const x = clientX - rect.left;
+          const paneW = getPlotSize().width;
+          const ratio = clamp(x / Math.max(1, paneW), 0, 1);
+          const span = range.to - range.from;
+          const zoomFactor = Math.exp(deltaY * 0.0014);
+          const nextSpan = clamp(span * zoomFactor, 12, 3500);
+          const anchor = range.from + span * ratio;
+          timeScale.setVisibleLogicalRange({
+            from: anchor - nextSpan * ratio,
+            to: anchor + nextSpan * (1 - ratio),
+          });
+        }
+        notifyViewportListeners();
+      },
       hitTestDrawingAtClient: (clientX: number, clientY: number) => {
-        const x = clientX - rectRef.current.left;
-        const y = clientY - rectRef.current.top;
-        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
-        if (x < 0 || x > plotWidth || y < 0 || y > plotHeight) return null;
-        const { priceMin, priceMax } = computedPriceBoundsRef.current;
+        const el = containerRef.current;
+        if (!el) return null;
+        const rect = el.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const pane = getPlotSize();
+        if (x < 0 || x > pane.width || y < 0 || y > pane.height) return null;
         const hit = hitTestDrawings(x, y, {
           drawings: propsRef.current.drawings,
           selectedId: propsRef.current.selectedDrawingId,
@@ -1082,28 +1121,103 @@ export function CustomChartCanvas({
           drawingsLocked: propsRef.current.drawingsLocked,
           candles: candlesRef.current,
           tfSeconds: propsRef.current.tfSeconds,
-          plotWidth,
-          plotHeight,
-          barSpacing: viewportRef.current.barSpacing,
-          rightOffset: viewportRef.current.rightOffset,
-          priceMin,
-          priceMax,
+          plotWidth: pane.width,
+          plotHeight: pane.height,
+          barSpacing: 7,
+          rightOffset: 10,
+          priceMin: 0,
+          priceMax: 1,
+          projectPoint,
         });
         return hit ? hit.item : null;
       },
     }),
-    [getCurrentPriceBounds, scheduleDraw, notifyViewportListeners, updateCrosshairByClient, zoomAtClient]
+    [getPlotSize, notifyViewportListeners, projectPoint]
   );
 
-  // Pointer Drag Interactions (Drawing Drag/Resize, Plot Pan, Price Axis Drag-Scale, Time Axis Drag-Scale)
+  // Zero-lag drawing selection, anchor resize, body move, and empty-plot click-to-unselect
   useEffect(() => {
-    const onMove = (e: PointerEvent) => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onPointerDownCapture = (e: PointerEvent) => {
+      if (e.button !== 0 || propsRef.current.activeTool !== 'cursor') return;
+      const chart = chartRef.current;
+      if (!chart) return;
+
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const pane = getPlotSize();
+      if (x < 0 || x > pane.width || y < 0 || y > pane.height) return;
+
+      if (!propsRef.current.drawingsHidden && propsRef.current.drawings.length > 0) {
+        const hitCtx = {
+          drawings: propsRef.current.drawings,
+          selectedId: propsRef.current.selectedDrawingId,
+          drawingsHidden: propsRef.current.drawingsHidden,
+          drawingsLocked: propsRef.current.drawingsLocked,
+          candles: candlesRef.current,
+          tfSeconds: propsRef.current.tfSeconds,
+          plotWidth: pane.width,
+          plotHeight: pane.height,
+          barSpacing: 7,
+          rightOffset: 10,
+          priceMin: 0,
+          priceMax: 1,
+          projectPoint,
+        };
+
+        const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
+        if (anchorHit) {
+          const item = propsRef.current.drawings.find((d) => d.id === anchorHit.id);
+          if (item) {
+            e.stopPropagation();
+            drawingDragRef.current = {
+              kind: 'handle',
+              id: item.id,
+              pointIndex: anchorHit.pointIndex,
+              origPoints: item.points,
+              currentPoints: item.points,
+            };
+            chart.applyOptions({ handleScroll: false });
+            setCursor('grabbing');
+            return;
+          }
+        }
+
+        const itemHit = hitTestDrawings(x, y, hitCtx);
+        if (itemHit) {
+          e.stopPropagation();
+          propsRef.current.onSelectDrawing?.(itemHit.item.id);
+          if (!propsRef.current.drawingsLocked) {
+            const startPoint = plotXYToChartPoint(x, y, false);
+            if (startPoint) {
+              drawingDragRef.current = {
+                kind: 'move',
+                id: itemHit.item.id,
+                startPoint,
+                origPoints: itemHit.item.points,
+                currentPoints: itemHit.item.points,
+              };
+              chart.applyOptions({ handleScroll: false });
+              setCursor('grabbing');
+            }
+          }
+          return;
+        }
+      }
+
+      // Clicked empty chart area -> unselect any active drawing, allow Lightweight Charts to pan
+      propsRef.current.onPlotClick?.();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
       const drag = drawingDragRef.current;
       if (drag) {
-        const x = e.clientX - rectRef.current.left;
-        const y = e.clientY - rectRef.current.top;
-        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+        const rect = el.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
         const pt = plotXYToChartPoint(
           x,
           y,
@@ -1124,269 +1238,88 @@ export function CustomChartCanvas({
           }));
         }
 
-        if (x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight) {
-          crosshairRef.current = { x, y, active: true };
-        }
-        scheduleDraw();
+        primitiveRef.current?.setState({
+          overridePoints: { id: drag.id, points: drag.currentPoints },
+        });
         return;
       }
 
-      const mode = interactionRef.current;
-      const el = containerRef.current;
-      if (!mode || !el) return;
-
-      const list = candlesRef.current;
-      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-      const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
-      const vp = viewportRef.current;
-
-      if (mode.kind === 'pan') {
-        const dx = e.clientX - mode.startX;
-        const dy = e.clientY - mode.startY;
-        const nextOffset = mode.origRightOffset - dx / vp.barSpacing;
-        const minOffset = -list.length + 5;
-        const maxOffset = Math.max(20, (plotWidth / vp.barSpacing) * 0.85);
-        vp.rightOffset = clamp(nextOffset, minOffset, maxOffset);
-
-        if (!vp.autoScale) {
-          const span = mode.origMax - mode.origMin;
-          const dPrice = (dy / plotHeight) * span;
-          vp.manualPriceMin = mode.origMin + dPrice;
-          vp.manualPriceMax = mode.origMax + dPrice;
-        }
-
-        const cx = e.clientX - rectRef.current.left;
-        const cy = e.clientY - rectRef.current.top;
-        if (cx >= 0 && cx <= plotWidth && cy >= 0 && cy <= plotHeight) {
-          crosshairRef.current = { x: cx, y: cy, active: true };
-        } else {
-          crosshairRef.current.active = false;
-        }
-      } else if (mode.kind === 'priceScale') {
-        const dy = e.clientY - mode.startY;
-        const factor = Math.exp(dy * 0.006);
-        const mid = (mode.origMax + mode.origMin) / 2;
-        const halfSpan = Math.max(
-          propsRef.current.spec.minMove * 10,
-          ((mode.origMax - mode.origMin) / 2) * factor
-        );
-        vp.autoScale = false;
-        vp.manualPriceMin = mid - halfSpan;
-        vp.manualPriceMax = mid + halfSpan;
-      } else if (mode.kind === 'timeScale') {
-        const dx = e.clientX - mode.startX;
-        const nextSpacing = clamp(mode.origBarSpacing * Math.exp(dx * 0.004), 1.5, 48);
-        vp.barSpacing = nextSpacing;
-      }
-
-      scheduleDraw();
-      notifyViewportListeners();
-    };
-
-    const onUp = (e: PointerEvent) => {
-      const drag = drawingDragRef.current;
-      const wasActive = interactionRef.current !== null || drag !== null;
-      drawingDragRef.current = null;
-      interactionRef.current = null;
-
-      if (drag) {
-        propsRef.current.onUpdateDrawing?.(drag.id, drag.currentPoints);
-        scheduleDraw();
-      }
-
-      const el = containerRef.current;
-      if (el) {
+      if (
+        propsRef.current.activeTool !== 'cursor' ||
+        propsRef.current.drawingsHidden ||
+        propsRef.current.drawings.length === 0
+      ) {
         setCursor('crosshair');
-        if (el.hasPointerCapture(e.pointerId)) {
-          try {
-            el.releasePointerCapture(e.pointerId);
-          } catch {
-            // Ignore capture release errors
-          }
-        }
+        return;
       }
-      if (wasActive) {
-        updateCrosshairByClient(e.clientX, e.clientY, true);
+
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const pane = getPlotSize();
+      if (x < 0 || x > pane.width || y < 0 || y > pane.height) {
+        setCursor('crosshair');
+        return;
       }
-    };
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [plotXYToChartPoint, scheduleDraw, notifyViewportListeners, updateCrosshairByClient, setCursor]);
-
-  // Attach native pointermove + wheel listeners coalesced via requestAnimationFrame for tear-free crosshair
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      zoomAtClient(e.clientX, e.clientY, e.deltaX, e.deltaY);
-    };
-
-    const onPointerHover = (e: PointerEvent) => {
-      updateCrosshairByClient(e.clientX, e.clientY, true);
-    };
-
-    const onPointerLeaveNative = () => {
-      updateCrosshairByClient(0, 0, false);
-    };
-
-    el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('pointermove', onPointerHover, { passive: true });
-    el.addEventListener('pointerleave', onPointerLeaveNative, { passive: true });
-
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('pointermove', onPointerHover);
-      el.removeEventListener('pointerleave', onPointerLeaveNative);
-    };
-  }, [zoomAtClient, updateCrosshairByClient]);
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    rectRef.current = { left: rect.left, top: rect.top };
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-    const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
-    const bounds = getCurrentPriceBounds();
-
-    try {
-      containerRef.current.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore pointer capture errors
-    }
-
-    if (x > plotWidth && y <= plotHeight) {
-      interactionRef.current = {
-        kind: 'priceScale',
-        startY: e.clientY,
-        origMin: bounds.priceMin,
-        origMax: bounds.priceMax,
+      const hitCtx = {
+        drawings: propsRef.current.drawings,
+        selectedId: propsRef.current.selectedDrawingId,
+        drawingsHidden: propsRef.current.drawingsHidden,
+        drawingsLocked: propsRef.current.drawingsLocked,
+        candles: candlesRef.current,
+        tfSeconds: propsRef.current.tfSeconds,
+        plotWidth: pane.width,
+        plotHeight: pane.height,
+        barSpacing: 7,
+        rightOffset: 10,
+        priceMin: 0,
+        priceMax: 1,
+        projectPoint,
       };
-      setCursor('ns-resize');
-    } else if (y > plotHeight && x <= plotWidth) {
-      const anchorLogical = xToLogical(
-        x,
-        candlesRef.current.length,
-        plotWidth,
-        viewportRef.current.barSpacing,
-        viewportRef.current.rightOffset
-      );
-      interactionRef.current = {
-        kind: 'timeScale',
-        startX: e.clientX,
-        origBarSpacing: viewportRef.current.barSpacing,
-        anchorLogical,
-      };
-      setCursor('ew-resize');
-    } else if (x <= plotWidth && y <= plotHeight) {
-      if (propsRef.current.activeTool === 'cursor' && !propsRef.current.drawingsHidden) {
-        const hitCtx = {
-          drawings: propsRef.current.drawings,
-          selectedId: propsRef.current.selectedDrawingId,
-          drawingsHidden: propsRef.current.drawingsHidden,
-          drawingsLocked: propsRef.current.drawingsLocked,
-          candles: candlesRef.current,
-          tfSeconds: propsRef.current.tfSeconds,
-          plotWidth,
-          plotHeight,
-          barSpacing: viewportRef.current.barSpacing,
-          rightOffset: viewportRef.current.rightOffset,
-          priceMin: bounds.priceMin,
-          priceMax: bounds.priceMax,
-        };
-        const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
-        if (anchorHit) {
-          const item = propsRef.current.drawings.find((d) => d.id === anchorHit.id);
-          if (item) {
-            drawingDragRef.current = {
-              kind: 'handle',
-              id: item.id,
-              pointIndex: anchorHit.pointIndex,
-              origPoints: item.points,
-              currentPoints: item.points,
-            };
-            setCursor('grabbing');
-            return;
-          }
-        }
-
+      const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
+      if (anchorHit) {
+        setCursor(anchorHit.cursor);
+      } else {
         const itemHit = hitTestDrawings(x, y, hitCtx);
-        if (itemHit) {
-          propsRef.current.onSelectDrawing?.(itemHit.item.id);
-          if (!propsRef.current.drawingsLocked) {
-            const startPoint = plotXYToChartPoint(x, y, false);
-            if (startPoint) {
-              drawingDragRef.current = {
-                kind: 'move',
-                id: itemHit.item.id,
-                startPoint,
-                origPoints: itemHit.item.points,
-                currentPoints: itemHit.item.points,
-              };
-              setCursor('grabbing');
-            }
-          }
-          return;
-        }
+        setCursor(itemHit ? itemHit.cursor : 'crosshair');
       }
+    };
 
-      propsRef.current.onPlotClick?.();
-      interactionRef.current = {
-        kind: 'pan',
-        startX: e.clientX,
-        startY: e.clientY,
-        origRightOffset: viewportRef.current.rightOffset,
-        origMin: bounds.priceMin,
-        origMax: bounds.priceMax,
-      };
-      setCursor('grabbing');
-    }
-  };
+    const onPointerUp = () => {
+      const drag = drawingDragRef.current;
+      if (!drag) return;
+      drawingDragRef.current = null;
+      primitiveRef.current?.setState({ overridePoints: null });
+      propsRef.current.onUpdateDrawing?.(drag.id, drag.currentPoints);
+      chartRef.current?.applyOptions({
+        handleScroll: {
+          mouseWheel: true,
+          pressedMouseMove: true,
+          horzTouchDrag: true,
+          vertTouchDrag: true,
+        },
+      });
+      setCursor('crosshair');
+    };
 
-  const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    rectRef.current = { left: rect.left, top: rect.top };
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
-    const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+    el.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
-    if (x > plotWidth && y <= plotHeight) {
-      viewportRef.current.autoScale = true;
-      scheduleDraw();
-      notifyViewportListeners();
-    } else if (y > plotHeight && x <= plotWidth) {
-      viewportRef.current.barSpacing = 7;
-      viewportRef.current.rightOffset = 10;
-      viewportRef.current.autoScale = true;
-      scheduleDraw();
-      notifyViewportListeners();
-    }
-  };
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [getPlotSize, plotXYToChartPoint, projectPoint, setCursor]);
 
   return (
     <div
       ref={containerRef}
-      onPointerDown={handlePointerDown}
-      onDoubleClick={handleDoubleClick}
       className="w-full h-full relative select-none touch-none cursor-crosshair"
-    >
-      <canvas ref={canvasRef} className="w-full h-full block" />
-      <canvas
-        ref={overlayCanvasRef}
-        className="absolute inset-0 w-full h-full block pointer-events-none"
-      />
-    </div>
+    />
   );
 }

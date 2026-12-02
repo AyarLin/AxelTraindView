@@ -129,7 +129,9 @@ export function computeVisiblePriceRange(
   candles: CandleBar[],
   firstVisibleIdx: number,
   lastVisibleIdx: number,
-  minMove: number
+  minMove: number,
+  topMarginPercent = 10,
+  bottomMarginPercent = 20
 ): { priceMin: number; priceMax: number } {
   if (candles.length === 0) {
     return { priceMin: 0, priceMax: 1 };
@@ -154,9 +156,12 @@ export function computeVisiblePriceRange(
     low = mid - span / 2;
     high = mid + span / 2;
   }
-  // Reserve 10% top margin and 20% bottom margin (room for volume histogram)
-  const priceMax = high + span * 0.14;
-  const priceMin = low - span * 0.28;
+  const topFrac = clamp(topMarginPercent, 0, 40) / 100;
+  const bottomFrac = clamp(bottomMarginPercent, 0, 40) / 100;
+  const availFrac = Math.max(0.15, 1 - topFrac - bottomFrac);
+  const totalSpan = span / availFrac;
+  const priceMax = high + totalSpan * topFrac;
+  const priceMin = low - totalSpan * bottomFrac;
   return { priceMin, priceMax };
 }
 
@@ -191,16 +196,24 @@ export function computeNicePriceTicks(
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-export function formatAxisTimeLabel(epochSeconds: number, tfSeconds: number, showDate: boolean): string {
+export function formatAxisTimeLabel(
+  epochSeconds: number,
+  tfSeconds: number,
+  showDate: boolean,
+  timezone: 'UTC' | 'local' = 'UTC'
+): string {
   const d = new Date(epochSeconds * 1000);
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  const day = d.getUTCDate();
-  const mon = MONTHS[d.getUTCMonth()];
+  const useLocal = timezone === 'local';
+  const hh = String(useLocal ? d.getHours() : d.getUTCHours()).padStart(2, '0');
+  const mm = String(useLocal ? d.getMinutes() : d.getUTCMinutes()).padStart(2, '0');
+  const day = useLocal ? d.getDate() : d.getUTCDate();
+  const monIdx = useLocal ? d.getMonth() : d.getUTCMonth();
+  const year = useLocal ? d.getFullYear() : d.getUTCFullYear();
+  const mon = MONTHS[monIdx];
 
   if (tfSeconds >= 86400) {
-    if (d.getUTCMonth() === 0 && day <= 7) {
-      return `${d.getUTCFullYear()}`;
+    if (monIdx === 0 && day <= 7) {
+      return `${year}`;
     }
     return `${day} ${mon}`;
   }
@@ -211,15 +224,20 @@ export function formatAxisTimeLabel(epochSeconds: number, tfSeconds: number, sho
   return `${hh}:${mm}`;
 }
 
-export function formatCrosshairTimeLabel(epochSeconds: number, tfSeconds: number): string {
+export function formatCrosshairTimeLabel(
+  epochSeconds: number,
+  tfSeconds: number,
+  timezone: 'UTC' | 'local' = 'UTC'
+): string {
   const d = new Date(epochSeconds * 1000);
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  const mon = MONTHS[d.getUTCMonth()];
-  const yr = String(d.getUTCFullYear()).slice(-2);
+  const useLocal = timezone === 'local';
+  const day = String(useLocal ? d.getDate() : d.getUTCDate()).padStart(2, '0');
+  const mon = MONTHS[useLocal ? d.getMonth() : d.getUTCMonth()];
+  const yr = String(useLocal ? d.getFullYear() : d.getUTCFullYear()).slice(-2);
   if (tfSeconds >= 86400) {
     return `${day} ${mon} '${yr}`;
   }
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const hh = String(useLocal ? d.getHours() : d.getUTCHours()).padStart(2, '0');
+  const mm = String(useLocal ? d.getMinutes() : d.getUTCMinutes()).padStart(2, '0');
   return `${day} ${mon} ${hh}:${mm}`;
 }

@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChartSettingsModal } from './components/ChartSettingsModal';
 import { ForexChart, type ForexChartHandle } from './components/ForexChart';
 import { TopToolbar } from './components/TopToolbar';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
+import {
+  loadChartSettings,
+  saveChartSettings,
+  type ChartSettings,
+} from './types/settings';
 import {
   ApiClientError,
   fetchCandles,
@@ -33,17 +39,6 @@ function readPref<T extends string>(key: string, fallback: T, valid?: readonly s
   return fallback;
 }
 
-function readBoolPref(key: string, fallback: boolean): boolean {
-  try {
-    const val = window.localStorage.getItem(key);
-    if (val === 'true') return true;
-    if (val === 'false') return false;
-  } catch {
-    // Ignore
-  }
-  return fallback;
-}
-
 function writePref(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value);
@@ -62,15 +57,8 @@ export default function App() {
   const [selectedTimeframe, setSelectedTimeframe] = useState<TimeframeId>(() =>
     readPref('vantagefx:timeframe', 'H1', ['M1', 'M5', 'M15', 'H1', 'H4', 'D'])
   );
-  const [showVolume, setShowVolume] = useState<boolean>(() =>
-    readBoolPref('vantagefx:volume', true)
-  );
-  const [showBidAsk, setShowBidAsk] = useState<boolean>(() =>
-    readBoolPref('vantagefx:bidask', true)
-  );
-  const [magnetEnabled, setMagnetEnabled] = useState<boolean>(() =>
-    readBoolPref('vantagefx:magnet', false)
-  );
+  const [chartSettings, setChartSettings] = useState<ChartSettings>(() => loadChartSettings());
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [watchlistOpen, setWatchlistOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -91,6 +79,8 @@ export default function App() {
   const hasMoreHistoryRef = useRef(true);
   const earliestCandleTimeRef = useRef<number | null>(null);
   const activeSeriesKeyRef = useRef<string>('');
+  const loadedSeriesKeyRef = useRef<string>('');
+  const prevInstrumentRef = useRef<InstrumentId>(selectedInstrument);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -107,16 +97,20 @@ export default function App() {
   }, [selectedTimeframe]);
 
   useEffect(() => {
-    writePref('vantagefx:volume', String(showVolume));
-  }, [showVolume]);
+    saveChartSettings(chartSettings);
+  }, [chartSettings]);
 
-  useEffect(() => {
-    writePref('vantagefx:bidask', String(showBidAsk));
-  }, [showBidAsk]);
+  const toggleVolume = useCallback(() => {
+    setChartSettings((prev) => ({ ...prev, showVolume: !prev.showVolume }));
+  }, []);
 
-  useEffect(() => {
-    writePref('vantagefx:magnet', String(magnetEnabled));
-  }, [magnetEnabled]);
+  const toggleBidAsk = useCallback(() => {
+    setChartSettings((prev) => ({ ...prev, showBidAsk: !prev.showBidAsk }));
+  }, []);
+
+  const toggleMagnet = useCallback(() => {
+    setChartSettings((prev) => ({ ...prev, magnetEnabled: !prev.magnetEnabled }));
+  }, []);
 
   const checkServerStatus = useCallback(async (signal?: AbortSignal) => {
     const seq = ++statusCheckSeqRef.current;
@@ -161,11 +155,13 @@ export default function App() {
       setError(null);
       try {
         const data = await fetchCandles(instrument, timeframe, INITIAL_CANDLE_COUNT, signal);
+        if (signal?.aborted) return;
+        loadedSeriesKeyRef.current = `${instrument}:${timeframe}`;
         setCandles(data.candles);
         setLastUpdatedAt(data.fetchedAt);
         setLiveActive(true);
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
+        if (signal?.aborted || (err as Error).name === 'AbortError') return;
         if (err instanceof ApiClientError && err.code === 'NOT_CONFIGURED') {
           setStatus((prev) =>
             prev ? { ...prev, configured: false, connected: false } : null
@@ -176,7 +172,9 @@ export default function App() {
           setLiveActive(false);
         }
       } finally {
-        setLoadingCandles(false);
+        if (!signal?.aborted) {
+          setLoadingCandles(false);
+        }
       }
     },
     [status?.configured]
@@ -190,11 +188,16 @@ export default function App() {
     if (!status?.configured) return;
     const controller = new AbortController();
     const seriesKey = `${selectedInstrument}:${selectedTimeframe}`;
+    const instrumentChanged = prevInstrumentRef.current !== selectedInstrument;
+    prevInstrumentRef.current = selectedInstrument;
     activeSeriesKeyRef.current = seriesKey;
+    loadedSeriesKeyRef.current = '';
     hasMoreHistoryRef.current = true;
     loadingHistoryRef.current = false;
     setLoadingHistory(false);
-    setCandles([]);
+    if (instrumentChanged) {
+      setCandles([]);
+    }
     void loadHistoricalCandles(selectedInstrument, selectedTimeframe, controller.signal);
     return () => controller.abort();
   }, [selectedInstrument, selectedTimeframe, status?.configured, loadHistoricalCandles]);
@@ -275,7 +278,10 @@ export default function App() {
         setLiveActive(true);
         setError(null);
 
-        if (latestCandlesRes.candles.length > 0) {
+        if (
+          latestCandlesRes.candles.length > 0 &&
+          loadedSeriesKeyRef.current === `${selectedInstrument}:${selectedTimeframe}`
+        ) {
           setCandles((prev) => {
             if (prev.length === 0) return prev;
             let next: CandleBar[] | null = null;
@@ -384,12 +390,12 @@ export default function App() {
         onSelectInstrument={setSelectedInstrument}
         selectedTimeframe={selectedTimeframe}
         onSelectTimeframe={setSelectedTimeframe}
-        showVolume={showVolume}
-        onToggleVolume={() => setShowVolume((v) => !v)}
-        showBidAsk={showBidAsk}
-        onToggleBidAsk={() => setShowBidAsk((v) => !v)}
-        magnetEnabled={magnetEnabled}
-        onToggleMagnet={() => setMagnetEnabled((v) => !v)}
+        showVolume={chartSettings.showVolume}
+        onToggleVolume={toggleVolume}
+        showBidAsk={chartSettings.showBidAsk}
+        onToggleBidAsk={toggleBidAsk}
+        magnetEnabled={chartSettings.magnetEnabled}
+        onToggleMagnet={toggleMagnet}
         onResetZoom={() => chartRef.current?.resetZoom()}
         onManualRefresh={handleManualRefresh}
         isRefreshing={isRefreshing}
@@ -397,6 +403,7 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         watchlistOpen={watchlistOpen}
         onToggleWatchlist={() => setWatchlistOpen((o) => !o)}
+        onOpenSettings={() => setSettingsOpen(true)}
         status={status}
         liveActive={liveActive}
       />
@@ -410,10 +417,11 @@ export default function App() {
           candles={candles}
           quote={quotes[selectedInstrument] ?? null}
           theme={theme}
-          showVolume={showVolume}
-          showBidAsk={showBidAsk}
-          magnetEnabled={magnetEnabled}
-          onToggleMagnet={() => setMagnetEnabled((v) => !v)}
+          showVolume={chartSettings.showVolume}
+          showBidAsk={chartSettings.showBidAsk}
+          magnetEnabled={chartSettings.magnetEnabled}
+          settings={chartSettings}
+          onToggleMagnet={toggleMagnet}
           loading={loadingCandles}
           loadingHistory={loadingHistory}
           error={error}
@@ -432,6 +440,13 @@ export default function App() {
           lastUpdatedAt={lastUpdatedAt}
         />
       </main>
+
+      <ChartSettingsModal
+        open={settingsOpen}
+        settings={chartSettings}
+        onChange={setChartSettings}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 }

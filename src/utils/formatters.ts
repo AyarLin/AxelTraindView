@@ -38,15 +38,27 @@ export function formatVolume(value: number | null | undefined): string {
   return new Intl.NumberFormat('en-US').format(Math.round(value));
 }
 
-export function formatUtcTime(epochSeconds: number | null | undefined): string {
+export function formatUtcTime(
+  epochSeconds: number | null | undefined,
+  timezone: 'UTC' | 'local' = 'UTC'
+): string {
   if (!epochSeconds || !Number.isFinite(epochSeconds)) {
     return '—';
   }
   const d = new Date(epochSeconds * 1000);
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  const ss = String(d.getUTCSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss} UTC`;
+  const useLocal = timezone === 'local';
+  const hh = String(useLocal ? d.getHours() : d.getUTCHours()).padStart(2, '0');
+  const mm = String(useLocal ? d.getMinutes() : d.getUTCMinutes()).padStart(2, '0');
+  const ss = String(useLocal ? d.getSeconds() : d.getUTCSeconds()).padStart(2, '0');
+  if (!useLocal) {
+    return `${hh}:${mm}:${ss} UTC`;
+  }
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absH = Math.floor(Math.abs(offsetMin) / 60);
+  const absM = Math.abs(offsetMin) % 60;
+  const tzLabel = absM === 0 ? `UTC${sign}${absH}` : `UTC${sign}${absH}:${String(absM).padStart(2, '0')}`;
+  return `${hh}:${mm}:${ss} ${tzLabel}`;
 }
 
 export interface FxSessionStatus {
