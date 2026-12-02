@@ -209,7 +209,6 @@ export function CustomChartCanvas({
 
     const isDark = curTheme === 'dark';
     const bgColor = isDark ? '#0B0E14' : '#F8FAFC';
-    const gridColor = isDark ? '#161C27' : '#E2E8F0';
     const borderColor = isDark ? '#1E2634' : '#CBD5E1';
     const axisTextColor = isDark ? '#8693A6' : '#475569';
     const crosshairColor = isDark ? 'rgba(134, 147, 166, 0.45)' : 'rgba(71, 85, 105, 0.45)';
@@ -255,19 +254,9 @@ export function CustomChartCanvas({
     ctx.rect(0, 0, plotWidth, plotHeight);
     ctx.clip();
 
-    // Horizontal price grid lines
+    // Compute price and time ticks for axes (no background grid lines)
     const priceTicks = computeNicePriceTicks(priceMin, priceMax, plotHeight, curSpec.minMove);
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const p of priceTicks) {
-      const y = Math.floor(priceToY(p, priceMin, priceMax, plotHeight)) + 0.5;
-      ctx.moveTo(0, y);
-      ctx.lineTo(plotWidth, y);
-    }
-    ctx.stroke();
 
-    // Vertical time grid lines
     const minLabelGapPx = 96;
     const stepBars = Math.max(1, Math.ceil(minLabelGapPx / vp.barSpacing));
     const startIdx = Math.max(0, Math.floor(firstVisibleLogical));
@@ -276,18 +265,14 @@ export function CustomChartCanvas({
 
     const timeGridMarks: { idx: number; x: number; time: number; showDate: boolean }[] = [];
     let prevDay = -1;
-    ctx.beginPath();
     for (let i = Math.max(0, firstGridIdx); i <= endIdx; i += stepBars) {
       const x = Math.floor(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
       if (x < 0 || x > plotWidth) continue;
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, plotHeight);
       const day = new Date(list[i].time * 1000).getUTCDate();
       const showDate = prevDay !== -1 && day !== prevDay;
       prevDay = day;
       timeGridMarks.push({ idx: i, x, time: list[i].time, showDate });
     }
-    ctx.stroke();
 
     // 3. Volume Histogram (bottom 18% of plotHeight) - batched into 2 fill calls
     if (showVol) {
@@ -431,13 +416,15 @@ export function CustomChartCanvas({
 
     if (ch.active && ch.x >= 0 && ch.x <= plotWidth && ch.y >= 0 && ch.y <= plotHeight) {
       const hoverLogical = xToLogical(ch.x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-      const nearestIdx = clamp(Math.round(hoverLogical), 0, list.length - 1);
-      const nearestBar = list[nearestIdx];
+      const snappedLogical = Math.round(hoverLogical);
 
-      snappedX = Math.floor(logicalToX(nearestIdx, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
-      snappedTime = nearestBar.time;
+      snappedX = Math.floor(logicalToX(snappedLogical, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
+      snappedTime = logicalToTime(list, snappedLogical, curTfSec);
 
-      if (magnet && Math.abs(snappedX - ch.x) < Math.max(18, vp.barSpacing)) {
+      const nearestBar =
+        snappedLogical >= 0 && snappedLogical < list.length ? list[snappedLogical] : null;
+
+      if (nearestBar && magnet && Math.abs(snappedX - ch.x) < Math.max(18, vp.barSpacing)) {
         const ohlc = [nearestBar.open, nearestBar.high, nearestBar.low, nearestBar.close];
         let bestP = ohlc[3];
         let bestDist = Infinity;
@@ -666,18 +653,23 @@ export function CustomChartCanvas({
             viewportRef.current.barSpacing,
             viewportRef.current.rightOffset
           );
-          const idx = clamp(Math.round(logical), 0, list.length - 1);
-          const bar = list[idx];
-          if (lastHoverTimeRef.current !== bar.time) {
-            lastHoverTimeRef.current = bar.time;
-            propsRef.current.onHoverBar({
-              open: bar.open,
-              high: bar.high,
-              low: bar.low,
-              close: bar.close,
-              volume: bar.volume,
-              time: bar.time,
-            });
+          const idx = Math.round(logical);
+          if (idx >= 0 && idx < list.length) {
+            const bar = list[idx];
+            if (lastHoverTimeRef.current !== bar.time) {
+              lastHoverTimeRef.current = bar.time;
+              propsRef.current.onHoverBar({
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: bar.volume,
+                time: bar.time,
+              });
+            }
+          } else if (lastHoverTimeRef.current !== null) {
+            lastHoverTimeRef.current = null;
+            propsRef.current.onHoverBar(null);
           }
         }
       } else {
@@ -836,6 +828,15 @@ export function CustomChartCanvas({
           vp.manualPriceMin = mode.origMin + dPrice;
           vp.manualPriceMax = mode.origMax + dPrice;
         }
+
+        const rect = el.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        if (cx >= 0 && cx <= plotWidth && cy >= 0 && cy <= plotHeight) {
+          crosshairRef.current = { x: cx, y: cy, active: true };
+        } else {
+          crosshairRef.current.active = false;
+        }
       } else if (mode.kind === 'priceScale') {
         const dy = e.clientY - mode.startY;
         const factor = Math.exp(dy * 0.006);
@@ -857,10 +858,14 @@ export function CustomChartCanvas({
       notifyViewportListeners();
     };
 
-    const onUp = () => {
+    const onUp = (e: MouseEvent) => {
+      const wasActive = interactionRef.current !== null;
       interactionRef.current = null;
       if (containerRef.current) {
         containerRef.current.style.cursor = 'crosshair';
+      }
+      if (wasActive) {
+        updateCrosshairByClient(e.clientX, e.clientY, true);
       }
     };
 
@@ -870,7 +875,7 @@ export function CustomChartCanvas({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [drawImmediateOrSchedule, notifyViewportListeners]);
+  }, [drawImmediateOrSchedule, notifyViewportListeners, updateCrosshairByClient]);
 
   // Attach native non-passive wheel listener so e.preventDefault() works without browser warnings
   useEffect(() => {
