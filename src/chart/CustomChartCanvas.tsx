@@ -1,0 +1,973 @@
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+} from 'react';
+import {
+  INSTRUMENTS,
+  TIMEFRAMES,
+  type CandleBar,
+  type InstrumentId,
+  type InstrumentQuote,
+  type TimeframeId,
+} from '../types/forex';
+import {
+  PRICE_AXIS_WIDTH,
+  TIME_AXIS_HEIGHT,
+  clamp,
+  computeNicePriceTicks,
+  computeVisiblePriceRange,
+  findNearestCandleIndex,
+  formatAxisTimeLabel,
+  formatCrosshairTimeLabel,
+  logicalToTime,
+  logicalToX,
+  priceToY,
+  timeToLogical,
+  xToLogical,
+  yToPrice,
+  type ChartViewportState,
+} from './chartMath';
+
+export interface ChartCoordinateApi {
+  timeToCoordinate: (time: number) => number | null;
+  coordinateToTime: (x: number) => number | null;
+  priceToCoordinate: (price: number) => number | null;
+  coordinateToPrice: (y: number) => number | null;
+  subscribeViewportChange: (cb: () => void) => () => void;
+  resetZoom: () => void;
+  setVisibleTimeRange: (fromTime: number, toTime: number) => void;
+  updateCrosshair: (clientX: number, clientY: number, active: boolean) => void;
+  zoomAtClientPos: (clientX: number, clientY: number, deltaX: number, deltaY: number) => void;
+}
+
+export interface HoveredCandleInfo {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  time: number;
+}
+
+interface CustomChartCanvasProps {
+  ref?: React.Ref<ChartCoordinateApi>;
+  instrument: InstrumentId;
+  timeframe: TimeframeId;
+  candles: CandleBar[];
+  quote: InstrumentQuote | null;
+  theme: 'dark' | 'light';
+  showVolume: boolean;
+  showBidAsk: boolean;
+  magnetEnabled: boolean;
+  onHoverBar: (bar: HoveredCandleInfo | null) => void;
+  onNeedMoreHistory?: () => void;
+}
+
+type InteractionMode =
+  | { kind: 'pan'; startX: number; startY: number; origRightOffset: number; origMin: number; origMax: number }
+  | { kind: 'priceScale'; startY: number; origMin: number; origMax: number }
+  | { kind: 'timeScale'; startX: number; origBarSpacing: number; anchorLogical: number };
+
+export function CustomChartCanvas({
+  ref,
+  instrument,
+  timeframe,
+  candles,
+  quote,
+  theme,
+  showVolume,
+  showBidAsk,
+  magnetEnabled,
+  onHoverBar,
+  onNeedMoreHistory,
+}: CustomChartCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const spec = INSTRUMENTS[instrument];
+  const tfSeconds = useMemo(
+    () => TIMEFRAMES.find((t) => t.id === timeframe)?.seconds ?? 3600,
+    [timeframe]
+  );
+
+  const orderedCandles = useMemo(() => {
+    const map = new Map<number, CandleBar>();
+    for (const c of candles) {
+      if (Number.isFinite(c.time)) map.set(c.time, c);
+    }
+    return Array.from(map.values()).sort((a, b) => a.time - b.time);
+  }, [candles]);
+
+  const candlesRef = useRef<CandleBar[]>(orderedCandles);
+  candlesRef.current = orderedCandles;
+
+  const quoteRef = useRef<InstrumentQuote | null>(quote);
+  quoteRef.current = quote;
+
+  const propsRef = useRef({
+    theme,
+    showVolume,
+    showBidAsk,
+    magnetEnabled,
+    spec,
+    tfSeconds,
+    onHoverBar,
+    onNeedMoreHistory,
+  });
+  propsRef.current = {
+    theme,
+    showVolume,
+    showBidAsk,
+    magnetEnabled,
+    spec,
+    tfSeconds,
+    onHoverBar,
+    onNeedMoreHistory,
+  };
+
+  const viewportRef = useRef<ChartViewportState>({
+    barSpacing: 7,
+    rightOffset: 10,
+    autoScale: true,
+    manualPriceMin: 0,
+    manualPriceMax: 1,
+  });
+
+  const computedPriceBoundsRef = useRef<{ priceMin: number; priceMax: number }>({
+    priceMin: 0,
+    priceMax: 1,
+  });
+  const sizeRef = useRef<{ width: number; height: number }>({ width: 800, height: 500 });
+  const crosshairRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+  const interactionRef = useRef<InteractionMode | null>(null);
+  const lastDatasetKeyRef = useRef<string>('');
+  const hadDataRef = useRef<boolean>(false);
+  const listenersRef = useRef<Set<() => void>>(new Set());
+  const rafPendingRef = useRef<number | null>(null);
+  const viewportNotifyRafRef = useRef<number | null>(null);
+  const lastDrawTsRef = useRef<number>(0);
+  const lastHoverTimeRef = useRef<number | null>(null);
+
+  const notifyViewportListeners = useCallback(() => {
+    if (listenersRef.current.size === 0 || viewportNotifyRafRef.current !== null) return;
+    viewportNotifyRafRef.current = window.requestAnimationFrame(() => {
+      viewportNotifyRafRef.current = null;
+      for (const cb of listenersRef.current) {
+        cb();
+      }
+    });
+  }, []);
+
+  const getCurrentPriceBounds = useCallback(() => {
+    const list = candlesRef.current;
+    const vp = viewportRef.current;
+    const plotWidth = Math.max(100, sizeRef.current.width - PRICE_AXIS_WIDTH);
+    if (!vp.autoScale && vp.manualPriceMax > vp.manualPriceMin) {
+      return { priceMin: vp.manualPriceMin, priceMax: vp.manualPriceMax };
+    }
+    const firstLogical = xToLogical(0, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+    const lastLogical = xToLogical(plotWidth, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+    return computeVisiblePriceRange(list, firstLogical, lastLogical, propsRef.current.spec.minMove);
+  }, []);
+
+  const drawFrame = useCallback(() => {
+    rafPendingRef.current = null;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const { width, height } = sizeRef.current;
+    if (width <= 0 || height <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const {
+      theme: curTheme,
+      showVolume: showVol,
+      showBidAsk: showBA,
+      magnetEnabled: magnet,
+      spec: curSpec,
+      tfSeconds: curTfSec,
+    } = propsRef.current;
+
+    const isDark = curTheme === 'dark';
+    const bgColor = isDark ? '#0B0E14' : '#F8FAFC';
+    const gridColor = isDark ? '#161C27' : '#E2E8F0';
+    const borderColor = isDark ? '#1E2634' : '#CBD5E1';
+    const axisTextColor = isDark ? '#8693A6' : '#475569';
+    const crosshairColor = isDark ? 'rgba(134, 147, 166, 0.45)' : 'rgba(71, 85, 105, 0.45)';
+    const tagBgColor = isDark ? '#1E2634' : '#334155';
+
+    const plotWidth = Math.max(50, width - PRICE_AXIS_WIDTH);
+    const plotHeight = Math.max(50, height - TIME_AXIS_HEIGHT);
+    const list = candlesRef.current;
+    const vp = viewportRef.current;
+
+    // 1. Background
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, width, height);
+
+    if (list.length === 0) {
+      // Axis borders only when empty
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(plotWidth + 0.5, 0);
+      ctx.lineTo(plotWidth + 0.5, plotHeight);
+      ctx.moveTo(0, plotHeight + 0.5);
+      ctx.lineTo(width, plotHeight + 0.5);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Check historical scrollback threshold
+    const firstVisibleLogical = xToLogical(0, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+    const lastVisibleLogical = xToLogical(plotWidth, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+    if (firstVisibleLogical < 30) {
+      propsRef.current.onNeedMoreHistory?.();
+    }
+
+    const bounds = getCurrentPriceBounds();
+    computedPriceBoundsRef.current = bounds;
+    const { priceMin, priceMax } = bounds;
+
+    // 2. Clip to main plot area for grid, volume, candles, price lines
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, plotWidth, plotHeight);
+    ctx.clip();
+
+    // Horizontal price grid lines
+    const priceTicks = computeNicePriceTicks(priceMin, priceMax, plotHeight, curSpec.minMove);
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const p of priceTicks) {
+      const y = Math.floor(priceToY(p, priceMin, priceMax, plotHeight)) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotWidth, y);
+    }
+    ctx.stroke();
+
+    // Vertical time grid lines
+    const minLabelGapPx = 96;
+    const stepBars = Math.max(1, Math.ceil(minLabelGapPx / vp.barSpacing));
+    const startIdx = Math.max(0, Math.floor(firstVisibleLogical));
+    const endIdx = Math.min(list.length - 1, Math.ceil(lastVisibleLogical));
+    const firstGridIdx = Math.floor(startIdx / stepBars) * stepBars;
+
+    const timeGridMarks: { idx: number; x: number; time: number; showDate: boolean }[] = [];
+    let prevDay = -1;
+    ctx.beginPath();
+    for (let i = Math.max(0, firstGridIdx); i <= endIdx; i += stepBars) {
+      const x = Math.floor(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
+      if (x < 0 || x > plotWidth) continue;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, plotHeight);
+      const day = new Date(list[i].time * 1000).getUTCDate();
+      const showDate = prevDay !== -1 && day !== prevDay;
+      prevDay = day;
+      timeGridMarks.push({ idx: i, x, time: list[i].time, showDate });
+    }
+    ctx.stroke();
+
+    // 3. Volume Histogram (bottom 18% of plotHeight) - batched into 2 fill calls
+    if (showVol) {
+      let maxVol = 0;
+      for (let i = startIdx; i <= endIdx; i++) {
+        if (list[i].volume > maxVol) maxVol = list[i].volume;
+      }
+      if (maxVol > 0) {
+        const volMaxH = plotHeight * 0.18;
+        const barW = Math.max(1, Math.floor(vp.barSpacing * 0.7));
+        const halfW = Math.floor(barW / 2);
+
+        ctx.fillStyle = 'rgba(8, 153, 129, 0.28)';
+        ctx.beginPath();
+        for (let i = startIdx; i <= endIdx; i++) {
+          const c = list[i];
+          if (c.close < c.open) continue;
+          const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
+          const vh = Math.max(1, (c.volume / maxVol) * volMaxH);
+          ctx.rect(cx - halfW, plotHeight - vh, barW, vh);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(242, 54, 69, 0.28)';
+        ctx.beginPath();
+        for (let i = startIdx; i <= endIdx; i++) {
+          const c = list[i];
+          if (c.close >= c.open) continue;
+          const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
+          const vh = Math.max(1, (c.volume / maxVol) * volMaxH);
+          ctx.rect(cx - halfW, plotHeight - vh, barW, vh);
+        }
+        ctx.fill();
+      }
+    }
+
+    // 4. Candlesticks - batched into 4 GPU draw calls (bull wicks, bull bodies, bear wicks, bear bodies)
+    const bodyWidth =
+      vp.barSpacing >= 4
+        ? Math.max(1, Math.floor(vp.barSpacing * 0.72))
+        : Math.max(1, Math.floor(vp.barSpacing * 0.65));
+    const oddWidth = bodyWidth % 2 === 0 && bodyWidth > 2 ? bodyWidth - 1 : bodyWidth;
+    const halfBody = Math.floor(oddWidth / 2);
+
+    ctx.lineWidth = 1;
+
+    // Bullish candles
+    ctx.strokeStyle = '#089981';
+    ctx.beginPath();
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = list[i];
+      if (c.close < c.open) continue;
+      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
+      const yHigh = Math.round(priceToY(c.high, priceMin, priceMax, plotHeight));
+      const yLow = Math.round(priceToY(c.low, priceMin, priceMax, plotHeight));
+      ctx.moveTo(cx + 0.5, yHigh);
+      ctx.lineTo(cx + 0.5, yLow);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = '#089981';
+    ctx.beginPath();
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = list[i];
+      if (c.close < c.open) continue;
+      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
+      const yOpen = priceToY(c.open, priceMin, priceMax, plotHeight);
+      const yClose = priceToY(c.close, priceMin, priceMax, plotHeight);
+      const top = Math.round(Math.min(yOpen, yClose));
+      const bot = Math.round(Math.max(yOpen, yClose));
+      ctx.rect(cx - halfBody, top, oddWidth, Math.max(1, bot - top));
+    }
+    ctx.fill();
+
+    // Bearish candles
+    ctx.strokeStyle = '#F23645';
+    ctx.beginPath();
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = list[i];
+      if (c.close >= c.open) continue;
+      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
+      const yHigh = Math.round(priceToY(c.high, priceMin, priceMax, plotHeight));
+      const yLow = Math.round(priceToY(c.low, priceMin, priceMax, plotHeight));
+      ctx.moveTo(cx + 0.5, yHigh);
+      ctx.lineTo(cx + 0.5, yLow);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = '#F23645';
+    ctx.beginPath();
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = list[i];
+      if (c.close >= c.open) continue;
+      const cx = Math.round(logicalToX(i, list.length, plotWidth, vp.barSpacing, vp.rightOffset));
+      const yOpen = priceToY(c.open, priceMin, priceMax, plotHeight);
+      const yClose = priceToY(c.close, priceMin, priceMax, plotHeight);
+      const top = Math.round(Math.min(yOpen, yClose));
+      const bot = Math.round(Math.max(yOpen, yClose));
+      ctx.rect(cx - halfBody, top, oddWidth, Math.max(1, bot - top));
+    }
+    ctx.fill();
+
+    // 5. Latest Close Line & Bid/Ask Price Lines
+    const latestBar = list[list.length - 1];
+    const latestY = Math.floor(priceToY(latestBar.close, priceMin, priceMax, plotHeight)) + 0.5;
+    const latestColor = latestBar.close >= latestBar.open ? '#089981' : '#F23645';
+
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = latestColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, latestY);
+    ctx.lineTo(plotWidth, latestY);
+    ctx.stroke();
+
+    const curQuote = quoteRef.current;
+    if (showBA && curQuote && curQuote.instrument === curSpec.id && curQuote.bid > 0) {
+      const bidY = Math.floor(priceToY(curQuote.bid, priceMin, priceMax, plotHeight)) + 0.5;
+      const askY = Math.floor(priceToY(curQuote.ask, priceMin, priceMax, plotHeight)) + 0.5;
+      ctx.strokeStyle = '#F23645';
+      ctx.beginPath();
+      ctx.moveTo(0, bidY);
+      ctx.lineTo(plotWidth, bidY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#2962FF';
+      ctx.beginPath();
+      ctx.moveTo(0, askY);
+      ctx.lineTo(plotWidth, askY);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 6. Crosshair inside plot area
+    const ch = crosshairRef.current;
+    let snappedPrice: number | null = null;
+    let snappedX: number | null = null;
+    let snappedY: number | null = null;
+    let snappedTime: number | null = null;
+
+    if (ch.active && ch.x >= 0 && ch.x <= plotWidth && ch.y >= 0 && ch.y <= plotHeight) {
+      const hoverLogical = xToLogical(ch.x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+      const nearestIdx = clamp(Math.round(hoverLogical), 0, list.length - 1);
+      const nearestBar = list[nearestIdx];
+
+      snappedX = Math.floor(logicalToX(nearestIdx, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
+      snappedTime = nearestBar.time;
+
+      if (magnet && Math.abs(snappedX - ch.x) < Math.max(18, vp.barSpacing)) {
+        const ohlc = [nearestBar.open, nearestBar.high, nearestBar.low, nearestBar.close];
+        let bestP = ohlc[3];
+        let bestDist = Infinity;
+        for (const cand of ohlc) {
+          const cy = priceToY(cand, priceMin, priceMax, plotHeight);
+          const dist = Math.abs(cy - ch.y);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestP = cand;
+          }
+        }
+        snappedPrice = bestP;
+        snappedY = Math.floor(priceToY(bestP, priceMin, priceMax, plotHeight)) + 0.5;
+      } else {
+        snappedPrice = yToPrice(ch.y, priceMin, priceMax, plotHeight);
+        snappedY = Math.floor(ch.y) + 0.5;
+      }
+
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = crosshairColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(snappedX, 0);
+      ctx.lineTo(snappedX, plotHeight);
+      ctx.moveTo(0, snappedY);
+      ctx.lineTo(plotWidth, snappedY);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore(); // End plot area clip
+
+    // 7. Right Price Axis & Bottom Time Axis Backgrounds + Borders
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(plotWidth, 0, PRICE_AXIS_WIDTH, height);
+    ctx.fillRect(0, plotHeight, width, TIME_AXIS_HEIGHT);
+
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(plotWidth + 0.5, 0);
+    ctx.lineTo(plotWidth + 0.5, plotHeight);
+    ctx.moveTo(0, plotHeight + 0.5);
+    ctx.lineTo(width, plotHeight + 0.5);
+    ctx.stroke();
+
+    // Right Price Axis Labels
+    ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = axisTextColor;
+
+    for (const p of priceTicks) {
+      const y = priceToY(p, priceMin, priceMax, plotHeight);
+      if (y < 10 || y > plotHeight - 10) continue;
+      ctx.fillText(p.toFixed(curSpec.decimals), plotWidth + 8, y);
+    }
+
+    // Price Axis Pill Badges (Bid/Ask, Last Close, Crosshair)
+    const drawPricePill = (price: number, fill: string, textColor = '#FFFFFF') => {
+      const y = priceToY(price, priceMin, priceMax, plotHeight);
+      if (y < 0 || y > plotHeight) return;
+      const boxH = 18;
+      const boxY = clamp(Math.round(y - boxH / 2), 1, plotHeight - boxH - 1);
+      ctx.fillStyle = fill;
+      ctx.fillRect(plotWidth + 1, boxY, PRICE_AXIS_WIDTH - 2, boxH);
+      ctx.fillStyle = textColor;
+      ctx.fillText(price.toFixed(curSpec.decimals), plotWidth + 8, boxY + boxH / 2 + 0.5);
+    };
+
+    if (showBA && curQuote && curQuote.instrument === curSpec.id && curQuote.bid > 0) {
+      drawPricePill(curQuote.bid, '#F23645');
+      drawPricePill(curQuote.ask, '#2962FF');
+    }
+    drawPricePill(latestBar.close, latestColor);
+    if (snappedPrice !== null) {
+      drawPricePill(snappedPrice, tagBgColor);
+    }
+
+    // Bottom Time Axis Labels
+    ctx.fillStyle = axisTextColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const mark of timeGridMarks) {
+      if (mark.x < 28 || mark.x > plotWidth - 28) continue;
+      const label = formatAxisTimeLabel(mark.time, curTfSec, mark.showDate);
+      ctx.fillText(label, mark.x, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
+    }
+
+    // Crosshair Time Axis Pill
+    if (snappedX !== null && snappedTime !== null) {
+      const label = formatCrosshairTimeLabel(snappedTime, curTfSec);
+      const pillW = Math.max(76, ctx.measureText(label).width + 14);
+      const pillX = clamp(Math.round(snappedX - pillW / 2), 2, plotWidth - pillW - 2);
+      ctx.fillStyle = tagBgColor;
+      ctx.fillRect(pillX, plotHeight + 2, pillW, TIME_AXIS_HEIGHT - 4);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(label, pillX + pillW / 2, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
+    }
+
+    ctx.restore();
+  }, [getCurrentPriceBounds]);
+
+  const scheduleDraw = useCallback(() => {
+    if (rafPendingRef.current !== null) return;
+    rafPendingRef.current = window.requestAnimationFrame(drawFrame);
+  }, [drawFrame]);
+
+  // Reset initial zoom when dataset key changes or first data arrives
+  useEffect(() => {
+    const key = `${instrument}:${timeframe}`;
+    if (lastDatasetKeyRef.current !== key) {
+      lastDatasetKeyRef.current = key;
+      hadDataRef.current = false;
+      viewportRef.current = {
+        barSpacing: 7,
+        rightOffset: 10,
+        autoScale: true,
+        manualPriceMin: 0,
+        manualPriceMax: 1,
+      };
+    }
+
+    if (orderedCandles.length > 0 && !hadDataRef.current) {
+      hadDataRef.current = true;
+      viewportRef.current.barSpacing = 7;
+      viewportRef.current.rightOffset = 10;
+      viewportRef.current.autoScale = true;
+    }
+
+    scheduleDraw();
+    notifyViewportListeners();
+  }, [instrument, timeframe, orderedCandles, quote, theme, showVolume, showBidAsk, magnetEnabled, scheduleDraw, notifyViewportListeners]);
+
+  // Observe container resize
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    sizeRef.current = { width: Math.floor(rect.width), height: Math.floor(rect.height) };
+    scheduleDraw();
+
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.floor(entry.contentRect.width);
+        const h = Math.floor(entry.contentRect.height);
+        if (w > 0 && h > 0) {
+          sizeRef.current = { width: w, height: h };
+          scheduleDraw();
+          notifyViewportListeners();
+        }
+      }
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (rafPendingRef.current !== null) {
+        window.cancelAnimationFrame(rafPendingRef.current);
+      }
+    };
+  }, [scheduleDraw, notifyViewportListeners]);
+
+  const drawImmediateOrSchedule = useCallback(() => {
+    const now = performance.now();
+    if (now - lastDrawTsRef.current >= 6) {
+      if (rafPendingRef.current !== null) {
+        window.cancelAnimationFrame(rafPendingRef.current);
+        rafPendingRef.current = null;
+      }
+      lastDrawTsRef.current = now;
+      drawFrame();
+    } else if (rafPendingRef.current === null) {
+      rafPendingRef.current = window.requestAnimationFrame(() => {
+        lastDrawTsRef.current = performance.now();
+        drawFrame();
+      });
+    }
+  }, [drawFrame]);
+
+  // Cleanup animation frames on unmount
+  useEffect(() => {
+    return () => {
+      if (viewportNotifyRafRef.current !== null) {
+        window.cancelAnimationFrame(viewportNotifyRafRef.current);
+      }
+    };
+  }, []);
+
+  const updateCrosshairByClient = useCallback(
+    (clientX: number, clientY: number, active: boolean) => {
+      if (interactionRef.current) {
+        return;
+      }
+      if (!active || !containerRef.current) {
+        crosshairRef.current.active = false;
+        if (lastHoverTimeRef.current !== null) {
+          lastHoverTimeRef.current = null;
+          propsRef.current.onHoverBar(null);
+        }
+        scheduleDraw();
+        return;
+      }
+      const rect = containerRef.current.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+      const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+
+      if (x > plotWidth && y <= plotHeight) {
+        containerRef.current.style.cursor = 'ns-resize';
+      } else if (y > plotHeight && x <= plotWidth) {
+        containerRef.current.style.cursor = 'ew-resize';
+      } else {
+        containerRef.current.style.cursor = 'crosshair';
+      }
+
+      if (x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight) {
+        crosshairRef.current = { x, y, active: true };
+        const list = candlesRef.current;
+        if (list.length > 0) {
+          const logical = xToLogical(
+            x,
+            list.length,
+            plotWidth,
+            viewportRef.current.barSpacing,
+            viewportRef.current.rightOffset
+          );
+          const idx = clamp(Math.round(logical), 0, list.length - 1);
+          const bar = list[idx];
+          if (lastHoverTimeRef.current !== bar.time) {
+            lastHoverTimeRef.current = bar.time;
+            propsRef.current.onHoverBar({
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              volume: bar.volume,
+              time: bar.time,
+            });
+          }
+        }
+      } else {
+        crosshairRef.current = { x, y, active: false };
+        if (lastHoverTimeRef.current !== null) {
+          lastHoverTimeRef.current = null;
+          propsRef.current.onHoverBar(null);
+        }
+      }
+      scheduleDraw();
+    },
+    [scheduleDraw]
+  );
+
+  const zoomAtClient = useCallback(
+    (clientX: number, _clientY: number, deltaX: number, deltaY: number) => {
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+      const list = candlesRef.current;
+      const vp = viewportRef.current;
+
+      if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 2) {
+        vp.rightOffset = clamp(
+          vp.rightOffset + deltaX / vp.barSpacing,
+          -list.length + 5,
+          Math.max(20, (plotWidth / vp.barSpacing) * 0.85)
+        );
+      } else {
+        const cursorX = clamp(x, 0, plotWidth);
+        const anchorLogical = xToLogical(cursorX, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+        const zoomFactor = Math.exp(-deltaY * 0.0014);
+        const nextSpacing = clamp(vp.barSpacing * zoomFactor, 1.5, 48);
+        const lastIdx = Math.max(0, list.length - 1);
+        const newRightOffset =
+          (plotWidth - cursorX) / nextSpacing - (lastIdx - anchorLogical);
+
+        vp.barSpacing = nextSpacing;
+        vp.rightOffset = clamp(
+          newRightOffset,
+          -list.length + 5,
+          Math.max(20, (plotWidth / nextSpacing) * 0.85)
+        );
+      }
+
+      drawImmediateOrSchedule();
+      notifyViewportListeners();
+    },
+    [drawImmediateOrSchedule, notifyViewportListeners]
+  );
+
+  // Expose unified coordinate API for DrawingCanvas & parent
+  useImperativeHandle(
+    ref,
+    () => ({
+      timeToCoordinate: (time: number) => {
+        const list = candlesRef.current;
+        if (list.length === 0) return null;
+        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        const logical = timeToLogical(list, time, propsRef.current.tfSeconds);
+        if (logical === null) return null;
+        return logicalToX(
+          logical,
+          list.length,
+          plotWidth,
+          viewportRef.current.barSpacing,
+          viewportRef.current.rightOffset
+        );
+      },
+      coordinateToTime: (x: number) => {
+        const list = candlesRef.current;
+        if (list.length === 0) return null;
+        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        const logical = xToLogical(
+          x,
+          list.length,
+          plotWidth,
+          viewportRef.current.barSpacing,
+          viewportRef.current.rightOffset
+        );
+        return logicalToTime(list, logical, propsRef.current.tfSeconds);
+      },
+      priceToCoordinate: (price: number) => {
+        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+        const { priceMin, priceMax } = getCurrentPriceBounds();
+        return priceToY(price, priceMin, priceMax, plotHeight);
+      },
+      coordinateToPrice: (y: number) => {
+        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+        const { priceMin, priceMax } = getCurrentPriceBounds();
+        return yToPrice(y, priceMin, priceMax, plotHeight);
+      },
+      subscribeViewportChange: (cb: () => void) => {
+        listenersRef.current.add(cb);
+        return () => {
+          listenersRef.current.delete(cb);
+        };
+      },
+      resetZoom: () => {
+        viewportRef.current = {
+          barSpacing: 7,
+          rightOffset: 10,
+          autoScale: true,
+          manualPriceMin: 0,
+          manualPriceMax: 1,
+        };
+        scheduleDraw();
+        notifyViewportListeners();
+      },
+      setVisibleTimeRange: (fromTime: number, toTime: number) => {
+        const list = candlesRef.current;
+        if (list.length === 0) return;
+        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        const idxFrom = findNearestCandleIndex(list, fromTime);
+        const idxTo = findNearestCandleIndex(list, toTime);
+        const barsCount = Math.max(8, idxTo - idxFrom + 1);
+        const newSpacing = clamp((plotWidth * 0.92) / barsCount, 1.5, 48);
+        const lastIdx = list.length - 1;
+        const rightBars = Math.max(4, (plotWidth * 0.06) / newSpacing) - (lastIdx - idxTo);
+        viewportRef.current.barSpacing = newSpacing;
+        viewportRef.current.rightOffset = rightBars;
+        viewportRef.current.autoScale = true;
+        scheduleDraw();
+        notifyViewportListeners();
+      },
+      updateCrosshair: updateCrosshairByClient,
+      zoomAtClientPos: zoomAtClient,
+    }),
+    [getCurrentPriceBounds, scheduleDraw, notifyViewportListeners, updateCrosshairByClient, zoomAtClient]
+  );
+
+  // Mouse Drag Interactions (Plot Pan, Price Axis Drag-Scale, Time Axis Drag-Scale)
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const mode = interactionRef.current;
+      const el = containerRef.current;
+      if (!mode || !el) return;
+
+      const list = candlesRef.current;
+      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+      const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+      const vp = viewportRef.current;
+
+      if (mode.kind === 'pan') {
+        const dx = e.clientX - mode.startX;
+        const dy = e.clientY - mode.startY;
+        const nextOffset = mode.origRightOffset - dx / vp.barSpacing;
+        const minOffset = -list.length + 5;
+        const maxOffset = Math.max(20, (plotWidth / vp.barSpacing) * 0.85);
+        vp.rightOffset = clamp(nextOffset, minOffset, maxOffset);
+
+        if (!vp.autoScale) {
+          const span = mode.origMax - mode.origMin;
+          const dPrice = (dy / plotHeight) * span;
+          vp.manualPriceMin = mode.origMin + dPrice;
+          vp.manualPriceMax = mode.origMax + dPrice;
+        }
+      } else if (mode.kind === 'priceScale') {
+        const dy = e.clientY - mode.startY;
+        const factor = Math.exp(dy * 0.006);
+        const mid = (mode.origMax + mode.origMin) / 2;
+        const halfSpan = Math.max(
+          propsRef.current.spec.minMove * 10,
+          ((mode.origMax - mode.origMin) / 2) * factor
+        );
+        vp.autoScale = false;
+        vp.manualPriceMin = mid - halfSpan;
+        vp.manualPriceMax = mid + halfSpan;
+      } else if (mode.kind === 'timeScale') {
+        const dx = e.clientX - mode.startX;
+        const nextSpacing = clamp(mode.origBarSpacing * Math.exp(dx * 0.004), 1.5, 48);
+        vp.barSpacing = nextSpacing;
+      }
+
+      drawImmediateOrSchedule();
+      notifyViewportListeners();
+    };
+
+    const onUp = () => {
+      interactionRef.current = null;
+      if (containerRef.current) {
+        containerRef.current.style.cursor = 'crosshair';
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [drawImmediateOrSchedule, notifyViewportListeners]);
+
+  // Attach native non-passive wheel listener so e.preventDefault() works without browser warnings
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      zoomAtClient(e.clientX, e.clientY, e.deltaX, e.deltaY);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomAtClient]);
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+    const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+    const bounds = getCurrentPriceBounds();
+
+    if (x > plotWidth && y <= plotHeight) {
+      interactionRef.current = {
+        kind: 'priceScale',
+        startY: e.clientY,
+        origMin: bounds.priceMin,
+        origMax: bounds.priceMax,
+      };
+      containerRef.current.style.cursor = 'ns-resize';
+    } else if (y > plotHeight && x <= plotWidth) {
+      const anchorLogical = xToLogical(
+        x,
+        candlesRef.current.length,
+        plotWidth,
+        viewportRef.current.barSpacing,
+        viewportRef.current.rightOffset
+      );
+      interactionRef.current = {
+        kind: 'timeScale',
+        startX: e.clientX,
+        origBarSpacing: viewportRef.current.barSpacing,
+        anchorLogical,
+      };
+      containerRef.current.style.cursor = 'ew-resize';
+    } else if (x <= plotWidth && y <= plotHeight) {
+      interactionRef.current = {
+        kind: 'pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        origRightOffset: viewportRef.current.rightOffset,
+        origMin: bounds.priceMin,
+        origMax: bounds.priceMax,
+      };
+      containerRef.current.style.cursor = 'grabbing';
+    }
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+    const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+
+    if (x > plotWidth && y <= plotHeight) {
+      viewportRef.current.autoScale = true;
+      scheduleDraw();
+      notifyViewportListeners();
+    } else if (y > plotHeight && x <= plotWidth) {
+      viewportRef.current.barSpacing = 7;
+      viewportRef.current.rightOffset = 10;
+      viewportRef.current.autoScale = true;
+      scheduleDraw();
+      notifyViewportListeners();
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    updateCrosshairByClient(e.clientX, e.clientY, true);
+  };
+
+  const handleMouseLeave = () => {
+    updateCrosshairByClient(0, 0, false);
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseDown={handleMouseDown}
+      onDoubleClick={handleDoubleClick}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={handleMouseLeave}
+      className="w-full h-full relative select-none cursor-crosshair"
+    >
+      <canvas ref={canvasRef} className="w-full h-full block" />
+    </div>
+  );
+}

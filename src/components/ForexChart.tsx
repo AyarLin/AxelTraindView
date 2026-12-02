@@ -1,0 +1,555 @@
+import { AlertCircle, KeyRound, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import {
+  CustomChartCanvas,
+  type ChartCoordinateApi,
+  type HoveredCandleInfo,
+} from '../chart/CustomChartCanvas';
+import type { DrawingItem, DrawingPoint, DrawingToolType } from '../types/drawings';
+import {
+  INSTRUMENTS,
+  TIMEFRAMES,
+  type CandleBar,
+  type InstrumentId,
+  type InstrumentQuote,
+  type OandaStatusResponse,
+  type TimeframeId,
+} from '../types/forex';
+import {
+  formatPrice,
+  formatSignedPct,
+  formatSignedPriceDiff,
+  formatSpreadPips,
+  formatUtcTime,
+  formatVolume,
+} from '../utils/formatters';
+import { DrawingCanvas } from './DrawingCanvas';
+import { DrawingToolbar } from './DrawingToolbar';
+import { FavoritesToolbar } from './FavoritesToolbar';
+
+export interface ForexChartHandle {
+  resetZoom: () => void;
+}
+
+function UtcClockBadge() {
+  const [utcClock, setUtcClock] = useState<number>(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    const id = window.setInterval(() => setUtcClock(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return (
+    <div className="text-[11px] font-mono text-slate-500 dark:text-[#8693A6]">
+      {formatUtcTime(utcClock)}
+    </div>
+  );
+}
+
+interface ForexChartProps {
+  ref?: React.Ref<ForexChartHandle>;
+  instrument: InstrumentId;
+  timeframe: TimeframeId;
+  onSelectTimeframe: (tf: TimeframeId) => void;
+  candles: CandleBar[];
+  quote: InstrumentQuote | null;
+  theme: 'dark' | 'light';
+  showVolume: boolean;
+  showBidAsk: boolean;
+  magnetEnabled: boolean;
+  onToggleMagnet: () => void;
+  loading: boolean;
+  loadingHistory?: boolean;
+  error: string | null;
+  status: OandaStatusResponse | null;
+  onRetry: () => void;
+  onLoadMoreHistory?: () => void;
+}
+
+export function ForexChart({
+  ref,
+  instrument,
+  timeframe,
+  onSelectTimeframe,
+  candles,
+  quote,
+  theme,
+  showVolume,
+  showBidAsk,
+  magnetEnabled,
+  onToggleMagnet,
+  loading,
+  loadingHistory = false,
+  error,
+  status,
+  onRetry,
+  onLoadMoreHistory,
+}: ForexChartProps) {
+  const [chartApi, setChartApi] = useState<ChartCoordinateApi | null>(null);
+  const chartApiRef = useRef<ChartCoordinateApi | null>(null);
+  const onLoadMoreHistoryRef = useRef(onLoadMoreHistory);
+  onLoadMoreHistoryRef.current = onLoadMoreHistory;
+
+  const setChartRef = useCallback((instance: ChartCoordinateApi | null) => {
+    chartApiRef.current = instance;
+    setChartApi(instance);
+  }, []);
+
+  const storageKey = `vantagefx:drawings:${instrument}:${timeframe}`;
+  const [drawings, setDrawings] = useState<DrawingItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // Ignore storage error
+    }
+    return [];
+  });
+  const [activeTool, setActiveTool] = useState<DrawingToolType>('cursor');
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [drawingColor, setDrawingColor] = useState<string>('#E6ECF5');
+  const [drawingWidth, setDrawingWidth] = useState<number>(2);
+  const [stayInDrawingMode, setStayInDrawingMode] = useState<boolean>(false);
+  const [drawingsLocked, setDrawingsLocked] = useState<boolean>(false);
+  const [drawingsHidden, setDrawingsHidden] = useState<boolean>(false);
+  const [favoritesBarVisible, setFavoritesBarVisible] = useState<boolean>(true);
+  const [hoveredBar, setHoveredBar] = useState<HoveredCandleInfo | null>(null);
+
+  const spec = INSTRUMENTS[instrument];
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        setDrawings(JSON.parse(raw));
+      } else {
+        setDrawings([]);
+      }
+    } catch {
+      setDrawings([]);
+    }
+    setSelectedDrawingId(null);
+    setActiveTool('cursor');
+  }, [storageKey]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(drawings));
+    } catch {
+      // Ignore storage error
+    }
+  }, [drawings, storageKey]);
+
+  const handleAddDrawing = (item: DrawingItem) => {
+    setDrawings((prev) => [...prev, item]);
+    setSelectedDrawingId(item.id);
+    if (!stayInDrawingMode && activeTool !== 'brush') {
+      setActiveTool('cursor');
+    }
+  };
+
+  const handleUpdateDrawing = (id: string, points: DrawingPoint[]) => {
+    setDrawings((prev) => prev.map((d) => (d.id === id ? { ...d, points } : d)));
+  };
+
+  const handleDeleteDrawing = (id: string) => {
+    setDrawings((prev) => prev.filter((d) => d.id !== id));
+    if (selectedDrawingId === id) {
+      setSelectedDrawingId(null);
+    }
+  };
+
+  const handleChangeColor = (nextColor: string) => {
+    setDrawingColor(nextColor);
+    if (selectedDrawingId) {
+      setDrawings((prev) =>
+        prev.map((d) => (d.id === selectedDrawingId ? { ...d, color: nextColor } : d))
+      );
+    }
+  };
+
+  const handleChangeLineWidth = (nextWidth: number) => {
+    setDrawingWidth(nextWidth);
+    if (selectedDrawingId) {
+      setDrawings((prev) =>
+        prev.map((d) => (d.id === selectedDrawingId ? { ...d, lineWidth: nextWidth } : d))
+      );
+    }
+  };
+
+  const handleRemoveSelectedOrAll = () => {
+    if (selectedDrawingId) {
+      handleDeleteDrawing(selectedDrawingId);
+    } else {
+      setDrawings([]);
+    }
+  };
+
+  const handleResetZoom = useCallback(() => {
+    chartApiRef.current?.resetZoom();
+  }, []);
+
+  const handleApplyDateRange = (preset: '1D' | '5D' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'All') => {
+    if (!chartApiRef.current || candles.length === 0) return;
+    const firstTime = candles[0].time;
+    const lastTime = candles[candles.length - 1].time;
+
+    if (preset === 'All') {
+      chartApiRef.current.setVisibleTimeRange(firstTime, lastTime);
+      return;
+    }
+
+    const day = 86400;
+    let fromTime = lastTime - day;
+    if (preset === '5D') fromTime = lastTime - 5 * day;
+    else if (preset === '1M') fromTime = lastTime - 30 * day;
+    else if (preset === '3M') fromTime = lastTime - 90 * day;
+    else if (preset === '6M') fromTime = lastTime - 180 * day;
+    else if (preset === '1Y') fromTime = lastTime - 365 * day;
+    else if (preset === 'YTD') {
+      const d = new Date(lastTime * 1000);
+      fromTime = Math.floor(Date.UTC(d.getUTCFullYear(), 0, 1) / 1000);
+    }
+
+    if (fromTime < firstTime) {
+      onLoadMoreHistoryRef.current?.();
+    }
+    chartApiRef.current.setVisibleTimeRange(Math.max(firstTime, fromTime), lastTime);
+  };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      resetZoom: handleResetZoom,
+    }),
+    [handleResetZoom]
+  );
+
+  const activeBar = useMemo(() => {
+    if (hoveredBar) return hoveredBar;
+    const latest = candles[candles.length - 1];
+    return latest
+      ? {
+          open: latest.open,
+          high: latest.high,
+          low: latest.low,
+          close: latest.close,
+          volume: latest.volume,
+          time: latest.time,
+        }
+      : null;
+  }, [hoveredBar, candles]);
+
+  const barDelta = activeBar ? activeBar.close - activeBar.open : null;
+  const barDeltaPct =
+    activeBar && activeBar.open > 0
+      ? ((activeBar.close - activeBar.open) / activeBar.open) * 100
+      : null;
+  const isUp = barDelta !== null ? barDelta >= 0 : true;
+
+  const needsSetup = status !== null && !status.configured;
+
+  return (
+    <div className="flex-1 flex min-w-0 min-h-0 relative bg-slate-50 dark:bg-[#0B0E14]">
+      {/* Docked Left Drawing Toolbar Rail */}
+      <DrawingToolbar
+        activeTool={activeTool}
+        onSelectTool={setActiveTool}
+        magnetEnabled={magnetEnabled}
+        onToggleMagnet={onToggleMagnet}
+        stayInDrawingMode={stayInDrawingMode}
+        onToggleStayInDrawingMode={() => setStayInDrawingMode((v) => !v)}
+        drawingsLocked={drawingsLocked}
+        onToggleDrawingsLocked={() => setDrawingsLocked((v) => !v)}
+        drawingsHidden={drawingsHidden}
+        onToggleDrawingsHidden={() => setDrawingsHidden((v) => !v)}
+        favoritesBarVisible={favoritesBarVisible}
+        onToggleFavoritesBar={() => setFavoritesBarVisible((v) => !v)}
+        onZoomReset={handleResetZoom}
+        onRemoveSelectedOrAll={handleRemoveSelectedOrAll}
+        hasSelection={selectedDrawingId !== null}
+        drawingCount={drawings.length}
+      />
+
+      {/* Right Column: Mobile TF Bar + Custom Canvas Chart + Bottom Range Bar */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Mobile Timeframe Bar */}
+        <div className="md:hidden flex items-center justify-between gap-2 px-3 py-1.5 bg-white dark:bg-[#111620] border-b border-slate-200 dark:border-[#1E2634]">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {TIMEFRAMES.map((tf) => {
+              const active = tf.id === timeframe;
+              return (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => onSelectTimeframe(tf.id)}
+                  className={`px-2 py-1 rounded text-xs font-mono font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#2962FF] text-white'
+                      : 'text-slate-600 dark:text-[#8693A6]'
+                  }`}
+                >
+                  {tf.id}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Main Chart Viewport */}
+        <div className="relative flex-1 min-h-0 w-full">
+          {/* Floating OHLCV Legend */}
+          <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 pr-24">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold text-slate-900 dark:text-[#E6ECF5]">
+                {spec.symbol}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-[#8693A6] hidden sm:inline">
+                {spec.name}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
+                ·
+              </span>
+              <span className="text-xs font-mono text-slate-600 dark:text-[#8693A6]">
+                {timeframe}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
+                ·
+              </span>
+              <span className="text-xs text-slate-500 dark:text-[#8693A6]">OANDA</span>
+            </div>
+
+            {activeBar && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono">
+                <span className="text-slate-500 dark:text-[#8693A6]">
+                  O{' '}
+                  <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                    {formatPrice(activeBar.open, spec.decimals)}
+                  </span>
+                </span>
+                <span className="text-slate-500 dark:text-[#8693A6]">
+                  H{' '}
+                  <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                    {formatPrice(activeBar.high, spec.decimals)}
+                  </span>
+                </span>
+                <span className="text-slate-500 dark:text-[#8693A6]">
+                  L{' '}
+                  <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                    {formatPrice(activeBar.low, spec.decimals)}
+                  </span>
+                </span>
+                <span className="text-slate-500 dark:text-[#8693A6]">
+                  C{' '}
+                  <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                    {formatPrice(activeBar.close, spec.decimals)}
+                  </span>
+                </span>
+                <span className={isUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                  {formatSignedPriceDiff(barDelta, spec.decimals)} (
+                  {formatSignedPct(barDeltaPct)})
+                </span>
+                {showVolume && (
+                  <span className="text-slate-500 dark:text-[#8693A6] hidden sm:inline">
+                    Vol{' '}
+                    <span className="text-slate-700 dark:text-[#CBD5E1]">
+                      {formatVolume(activeBar.volume)}
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {quote && quote.instrument === instrument && (
+              <div className="hidden xl:flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-[#8693A6]">
+                <span>
+                  Bid{' '}
+                  <span className="text-[#F23645]">
+                    {formatPrice(quote.bid, spec.decimals)}
+                  </span>
+                </span>
+                <span>
+                  Ask{' '}
+                  <span className="text-[#2962FF]">
+                    {formatPrice(quote.ask, spec.decimals)}
+                  </span>
+                </span>
+                <span>
+                  Spread{' '}
+                  <span className="text-slate-700 dark:text-[#CBD5E1]">
+                    {formatSpreadPips(quote.spreadPips)} pips
+                  </span>
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* 100% Custom HTML5 Canvas Chart Engine */}
+          <CustomChartCanvas
+            ref={setChartRef}
+            instrument={instrument}
+            timeframe={timeframe}
+            candles={candles}
+            quote={quote}
+            theme={theme}
+            showVolume={showVolume}
+            showBidAsk={showBidAsk}
+            magnetEnabled={magnetEnabled}
+            onHoverBar={setHoveredBar}
+            onNeedMoreHistory={onLoadMoreHistory}
+          />
+
+          {/* Draggable Favorites Floating Quick Toolbar */}
+          <FavoritesToolbar
+            visible={favoritesBarVisible}
+            activeTool={activeTool}
+            onSelectTool={setActiveTool}
+            color={drawingColor}
+            onChangeColor={handleChangeColor}
+            lineWidth={drawingWidth}
+            onChangeLineWidth={handleChangeLineWidth}
+            hasSelection={selectedDrawingId !== null}
+            onDeleteSelected={() => selectedDrawingId && handleDeleteDrawing(selectedDrawingId)}
+          />
+
+          {/* Interactive Drawing Overlay synced directly with CustomChartCanvas */}
+          <DrawingCanvas
+            chartApi={chartApi}
+            instrument={instrument}
+            timeframe={timeframe}
+            candles={candles}
+            theme={theme}
+            activeTool={activeTool}
+            drawings={drawings}
+            selectedId={selectedDrawingId}
+            onSelectDrawing={setSelectedDrawingId}
+            onAddDrawing={handleAddDrawing}
+            onUpdateDrawing={handleUpdateDrawing}
+            onDeleteDrawing={handleDeleteDrawing}
+            onCancelTool={() => setActiveTool('cursor')}
+            color={drawingColor}
+            lineWidth={drawingWidth}
+            magnetEnabled={magnetEnabled}
+            drawingsLocked={drawingsLocked}
+            drawingsHidden={drawingsHidden}
+          />
+
+          {/* Historical Scrollback Indicator */}
+          {loadingHistory && candles.length > 0 && (
+            <div className="pointer-events-none absolute top-3 right-24 z-10 flex items-center gap-1.5 text-xs font-mono text-slate-500 dark:text-[#8693A6] bg-white/85 dark:bg-[#111620]/85 border border-slate-200 dark:border-[#1E2634] px-2.5 py-1 rounded">
+              <RefreshCw className="w-3 h-3 animate-spin text-[#2962FF]" />
+              <span>Loading history...</span>
+            </div>
+          )}
+
+          {/* Loading Overlay */}
+          {loading && candles.length === 0 && !needsSetup && !error && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-50/75 dark:bg-[#0B0E14]/75 backdrop-blur-[1px]">
+              <div className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-[#CBD5E1] font-medium">
+                <RefreshCw className="w-4 h-4 animate-spin text-[#2962FF]" />
+                <span>Loading {spec.symbol} {timeframe} candles from OANDA...</span>
+              </div>
+            </div>
+          )}
+
+          {/* OANDA API Key Setup State */}
+          {needsSetup && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center p-6 bg-slate-50/90 dark:bg-[#0B0E14]/90 backdrop-blur-xs">
+              <div className="max-w-lg w-full bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] rounded-lg p-6 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-md bg-[#2962FF]/10 text-[#2962FF] shrink-0">
+                    <KeyRound className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-[#E6ECF5]">
+                      Connect Your OANDA v20 Account
+                    </h2>
+                    <p className="text-sm text-slate-600 dark:text-[#8693A6] leading-relaxed">
+                      Your OANDA personal access token stays strictly on the server proxy.
+                      Add the following environment variables in Secrets (AI Studio) or your
+                      Vercel Project Settings to stream live market candles and prices.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] rounded-md p-3.5 font-mono text-xs space-y-1.5 text-slate-800 dark:text-[#CBD5E1]">
+                  <div>
+                    <span className="text-[#2962FF]">OANDA_API_KEY</span>=your_oanda_v20_token
+                  </div>
+                  <div>
+                    <span className="text-[#2962FF]">OANDA_ACCOUNT_ID</span>=101-001-xxxxxxxx-001{' '}
+                    <span className="text-slate-400 dark:text-[#64748B]">(optional)</span>
+                  </div>
+                  <div>
+                    <span className="text-[#2962FF]">OANDA_ENV</span>=practice{' '}
+                    <span className="text-slate-400 dark:text-[#64748B]">(or live)</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-xs text-slate-500 dark:text-[#8693A6]">
+                    Instruments: EUR/USD, GBP/USD, USD/JPY, XAU/USD
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-[#2962FF] text-white hover:bg-[#1E53E5] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Check Connection</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* API Error State */}
+          {!needsSetup && error && candles.length === 0 && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center p-6 bg-slate-50/90 dark:bg-[#0B0E14]/90 backdrop-blur-xs">
+              <div className="max-w-md w-full bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] rounded-lg p-6 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-md bg-[#F23645]/10 text-[#F23645] shrink-0">
+                    <AlertCircle className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-[#E6ECF5]">
+                      Market Feed Unavailable
+                    </h2>
+                    <p className="text-sm text-slate-600 dark:text-[#8693A6]">{error}</p>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-[#2962FF] text-white hover:bg-[#1E53E5] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Date Range Bar (TradingView Style) */}
+        <div className="h-8 shrink-0 flex items-center justify-between px-3 bg-white dark:bg-[#0B0E14] border-t border-slate-200 dark:border-[#1E2634] select-none">
+          <div className="flex items-center gap-1">
+            {(['1D', '5D', '1M', '3M', '6M', 'YTD', '1Y', 'All'] as const).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => handleApplyDateRange(preset)}
+                className="px-2 py-0.5 rounded text-[11px] font-medium text-slate-600 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-[#E6ECF5] hover:bg-slate-100 dark:hover:bg-[#1A2232] transition-colors cursor-pointer"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <UtcClockBadge />
+        </div>
+      </div>
+    </div>
+  );
+}
