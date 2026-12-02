@@ -79,7 +79,7 @@ export function FavoritesToolbar({
   return (
     <div
       style={{ left: pos.x, top: pos.y }}
-      className="absolute z-20 flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-white/95 dark:bg-[#161B26]/95 backdrop-blur-sm border border-slate-200 dark:border-[#262E3D] shadow-lg select-none"
+      className="absolute z-20 flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#262E3D] shadow-lg select-none"
     >
       {/* Drag Grip */}
       <button

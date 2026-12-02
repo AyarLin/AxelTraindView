@@ -475,6 +475,12 @@ export function DrawingCanvas({
   };
 
   const canvasInteractive = activeTool !== 'cursor';
+  const hasSvgContent =
+    (!drawingsHidden && drawings.length > 0) ||
+    draftPoints.length > 0 ||
+    (brushPoints !== null && brushPoints.length > 1) ||
+    measureBox !== null ||
+    (magnetEnabled && canvasInteractive && mouseChart !== null);
 
   return (
     <div
@@ -491,7 +497,8 @@ export function DrawingCanvas({
           : 'pointer-events-none'
       }`}
     >
-      <svg className="w-full h-full overflow-hidden">
+      {hasSvgContent && (
+        <svg className="w-full h-full overflow-hidden">
         {!drawingsHidden &&
           drawings.map((rawItem) => {
             const item = { ...rawItem, color: resolveStrokeColor(rawItem.color) };
@@ -1029,6 +1036,7 @@ export function DrawingCanvas({
           );
         })()}
       </svg>
+      )}
 
       {/* Text Note Input Popover */}
       {textPrompt && (

@@ -141,6 +141,8 @@ export function CustomChartCanvas({
     priceMax: 1,
   });
   const sizeRef = useRef<{ width: number; height: number }>({ width: 800, height: 500 });
+  const rectRef = useRef<{ left: number; top: number }>({ left: 0, top: 0 });
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const crosshairRef = useRef<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
@@ -152,7 +154,6 @@ export function CustomChartCanvas({
   const listenersRef = useRef<Set<() => void>>(new Set());
   const rafPendingRef = useRef<number | null>(null);
   const viewportNotifyRafRef = useRef<number | null>(null);
-  const lastDrawTsRef = useRef<number>(0);
   const lastHoverTimeRef = useRef<number | null>(null);
 
   const notifyViewportListeners = useCallback(() => {
@@ -181,7 +182,13 @@ export function CustomChartCanvas({
     rafPendingRef.current = null;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    let ctx = ctxRef.current;
+    if (!ctx) {
+      ctx =
+        canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+        canvas.getContext('2d');
+      ctxRef.current = ctx;
+    }
     if (!ctx) return;
 
     const { width, height } = sizeRef.current;
@@ -518,7 +525,7 @@ export function CustomChartCanvas({
     // Crosshair Time Axis Pill
     if (snappedX !== null && snappedTime !== null) {
       const label = formatCrosshairTimeLabel(snappedTime, curTfSec);
-      const pillW = Math.max(76, ctx.measureText(label).width + 14);
+      const pillW = Math.max(76, Math.round(label.length * 6.8 + 14));
       const pillX = clamp(Math.round(snappedX - pillW / 2), 2, plotWidth - pillW - 2);
       ctx.fillStyle = tagBgColor;
       ctx.fillRect(pillX, plotHeight + 2, pillW, TIME_AXIS_HEIGHT - 4);
@@ -560,12 +567,16 @@ export function CustomChartCanvas({
     notifyViewportListeners();
   }, [instrument, timeframe, orderedCandles, quote, theme, showVolume, showBidAsk, magnetEnabled, scheduleDraw, notifyViewportListeners]);
 
-  // Observe container resize
+  // Observe container resize & sync cached rect
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    sizeRef.current = { width: Math.floor(rect.width), height: Math.floor(rect.height) };
+    const syncRect = () => {
+      const rect = el.getBoundingClientRect();
+      rectRef.current = { left: rect.left, top: rect.top };
+      sizeRef.current = { width: Math.floor(rect.width), height: Math.floor(rect.height) };
+    };
+    syncRect();
     scheduleDraw();
 
     const observer = new ResizeObserver((entries) => {
@@ -573,6 +584,8 @@ export function CustomChartCanvas({
         const w = Math.floor(entry.contentRect.width);
         const h = Math.floor(entry.contentRect.height);
         if (w > 0 && h > 0) {
+          const rect = el.getBoundingClientRect();
+          rectRef.current = { left: rect.left, top: rect.top };
           sizeRef.current = { width: w, height: h };
           scheduleDraw();
           notifyViewportListeners();
@@ -580,39 +593,18 @@ export function CustomChartCanvas({
       }
     });
     observer.observe(el);
+    window.addEventListener('resize', syncRect);
     return () => {
       observer.disconnect();
+      window.removeEventListener('resize', syncRect);
       if (rafPendingRef.current !== null) {
         window.cancelAnimationFrame(rafPendingRef.current);
       }
-    };
-  }, [scheduleDraw, notifyViewportListeners]);
-
-  const drawImmediateOrSchedule = useCallback(() => {
-    const now = performance.now();
-    if (now - lastDrawTsRef.current >= 6) {
-      if (rafPendingRef.current !== null) {
-        window.cancelAnimationFrame(rafPendingRef.current);
-        rafPendingRef.current = null;
-      }
-      lastDrawTsRef.current = now;
-      drawFrame();
-    } else if (rafPendingRef.current === null) {
-      rafPendingRef.current = window.requestAnimationFrame(() => {
-        lastDrawTsRef.current = performance.now();
-        drawFrame();
-      });
-    }
-  }, [drawFrame]);
-
-  // Cleanup animation frames on unmount
-  useEffect(() => {
-    return () => {
       if (viewportNotifyRafRef.current !== null) {
         window.cancelAnimationFrame(viewportNotifyRafRef.current);
       }
     };
-  }, []);
+  }, [scheduleDraw, notifyViewportListeners]);
 
   const updateCrosshairByClient = useCallback(
     (clientX: number, clientY: number, active: boolean) => {
@@ -628,9 +620,8 @@ export function CustomChartCanvas({
         scheduleDraw();
         return;
       }
-      const rect = containerRef.current.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
+      const x = clientX - rectRef.current.left;
+      const y = clientY - rectRef.current.top;
       const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
       const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
 
@@ -687,8 +678,7 @@ export function CustomChartCanvas({
   const zoomAtClient = useCallback(
     (clientX: number, _clientY: number, deltaX: number, deltaY: number) => {
       if (!containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const x = clientX - rect.left;
+      const x = clientX - rectRef.current.left;
       const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
       const list = candlesRef.current;
       const vp = viewportRef.current;
@@ -716,10 +706,10 @@ export function CustomChartCanvas({
         );
       }
 
-      drawImmediateOrSchedule();
+      scheduleDraw();
       notifyViewportListeners();
     },
-    [drawImmediateOrSchedule, notifyViewportListeners]
+    [scheduleDraw, notifyViewportListeners]
   );
 
   // Expose unified coordinate API for DrawingCanvas & parent
@@ -802,9 +792,9 @@ export function CustomChartCanvas({
     [getCurrentPriceBounds, scheduleDraw, notifyViewportListeners, updateCrosshairByClient, zoomAtClient]
   );
 
-  // Mouse Drag Interactions (Plot Pan, Price Axis Drag-Scale, Time Axis Drag-Scale)
+  // Pointer Drag Interactions (Plot Pan, Price Axis Drag-Scale, Time Axis Drag-Scale)
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    const onMove = (e: PointerEvent) => {
       const mode = interactionRef.current;
       const el = containerRef.current;
       if (!mode || !el) return;
@@ -829,9 +819,8 @@ export function CustomChartCanvas({
           vp.manualPriceMax = mode.origMax + dPrice;
         }
 
-        const rect = el.getBoundingClientRect();
-        const cx = e.clientX - rect.left;
-        const cy = e.clientY - rect.top;
+        const cx = e.clientX - rectRef.current.left;
+        const cy = e.clientY - rectRef.current.top;
         if (cx >= 0 && cx <= plotWidth && cy >= 0 && cy <= plotHeight) {
           crosshairRef.current = { x: cx, y: cy, active: true };
         } else {
@@ -854,28 +843,38 @@ export function CustomChartCanvas({
         vp.barSpacing = nextSpacing;
       }
 
-      drawImmediateOrSchedule();
+      scheduleDraw();
       notifyViewportListeners();
     };
 
-    const onUp = (e: MouseEvent) => {
+    const onUp = (e: PointerEvent) => {
       const wasActive = interactionRef.current !== null;
       interactionRef.current = null;
-      if (containerRef.current) {
-        containerRef.current.style.cursor = 'crosshair';
+      const el = containerRef.current;
+      if (el) {
+        el.style.cursor = 'crosshair';
+        if (el.hasPointerCapture(e.pointerId)) {
+          try {
+            el.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore capture release errors
+          }
+        }
       }
       if (wasActive) {
         updateCrosshairByClient(e.clientX, e.clientY, true);
       }
     };
 
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, [drawImmediateOrSchedule, notifyViewportListeners, updateCrosshairByClient]);
+  }, [scheduleDraw, notifyViewportListeners, updateCrosshairByClient]);
 
   // Attach native non-passive wheel listener so e.preventDefault() works without browser warnings
   useEffect(() => {
@@ -889,14 +888,21 @@ export function CustomChartCanvas({
     return () => el.removeEventListener('wheel', onWheel);
   }, [zoomAtClient]);
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
+    rectRef.current = { left: rect.left, top: rect.top };
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
     const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
     const bounds = getCurrentPriceBounds();
+
+    try {
+      containerRef.current.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors
+    }
 
     if (x > plotWidth && y <= plotHeight) {
       interactionRef.current = {
@@ -937,6 +943,7 @@ export function CustomChartCanvas({
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
+    rectRef.current = { left: rect.left, top: rect.top };
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
@@ -955,22 +962,22 @@ export function CustomChartCanvas({
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     updateCrosshairByClient(e.clientX, e.clientY, true);
   };
 
-  const handleMouseLeave = () => {
+  const handlePointerLeave = () => {
     updateCrosshairByClient(0, 0, false);
   };
 
   return (
     <div
       ref={containerRef}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-      className="w-full h-full relative select-none cursor-crosshair"
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      className="w-full h-full relative select-none touch-none cursor-crosshair"
     >
       <canvas ref={canvasRef} className="w-full h-full block" />
     </div>
