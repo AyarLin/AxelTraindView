@@ -5,7 +5,7 @@ import {
   useMemo,
   useRef,
 } from 'react';
-import type { DrawingItem, DrawingToolType } from '../types/drawings';
+import type { DrawingItem, DrawingPoint, DrawingToolType } from '../types/drawings';
 import {
   INSTRUMENTS,
   TIMEFRAMES,
@@ -31,6 +31,7 @@ import {
   yToPrice,
   type ChartViewportState,
 } from './chartMath';
+import { hitTestAnchorHandles, hitTestDrawings } from './drawingHitTest';
 import { drawDrawingsOnCanvas } from './drawingsRenderer';
 
 export interface ChartCoordinateApi {
@@ -43,6 +44,7 @@ export interface ChartCoordinateApi {
   setVisibleTimeRange: (fromTime: number, toTime: number) => void;
   updateCrosshair: (clientX: number, clientY: number, active: boolean) => void;
   zoomAtClientPos: (clientX: number, clientY: number, deltaX: number, deltaY: number) => void;
+  hitTestDrawingAtClient: (clientX: number, clientY: number) => DrawingItem | null;
 }
 
 export interface HoveredCandleInfo {
@@ -68,7 +70,10 @@ interface CustomChartCanvasProps {
   selectedDrawingId?: string | null;
   activeTool?: DrawingToolType;
   drawingsHidden?: boolean;
+  drawingsLocked?: boolean;
   onPlotClick?: () => void;
+  onSelectDrawing?: (id: string | null) => void;
+  onUpdateDrawing?: (id: string, points: DrawingPoint[]) => void;
   onHoverBar: (bar: HoveredCandleInfo | null) => void;
   onNeedMoreHistory?: () => void;
 }
@@ -77,6 +82,10 @@ type InteractionMode =
   | { kind: 'pan'; startX: number; startY: number; origRightOffset: number; origMin: number; origMax: number }
   | { kind: 'priceScale'; startY: number; origMin: number; origMax: number }
   | { kind: 'timeScale'; startX: number; origBarSpacing: number; anchorLogical: number };
+
+type DrawingDragMode =
+  | { kind: 'handle'; id: string; pointIndex: number; origPoints: DrawingPoint[]; currentPoints: DrawingPoint[] }
+  | { kind: 'move'; id: string; startPoint: DrawingPoint; origPoints: DrawingPoint[]; currentPoints: DrawingPoint[] };
 
 const EMPTY_DRAWINGS: DrawingItem[] = [];
 
@@ -94,7 +103,10 @@ export function CustomChartCanvas({
   selectedDrawingId = null,
   activeTool = 'cursor',
   drawingsHidden = false,
+  drawingsLocked = false,
   onPlotClick,
+  onSelectDrawing,
+  onUpdateDrawing,
   onHoverBar,
   onNeedMoreHistory,
 }: CustomChartCanvasProps) {
@@ -109,6 +121,18 @@ export function CustomChartCanvas({
   );
 
   const orderedCandles = useMemo(() => {
+    let isSortedUnique = true;
+    let prevTime = -Infinity;
+    for (let i = 0; i < candles.length; i++) {
+      const t = candles[i].time;
+      if (!Number.isFinite(t) || t <= prevTime) {
+        isSortedUnique = false;
+        break;
+      }
+      prevTime = t;
+    }
+    if (isSortedUnique) return candles;
+
     const map = new Map<number, CandleBar>();
     for (const c of candles) {
       if (Number.isFinite(c.time)) map.set(c.time, c);
@@ -131,9 +155,12 @@ export function CustomChartCanvas({
     selectedDrawingId,
     activeTool,
     drawingsHidden,
+    drawingsLocked,
     spec,
     tfSeconds,
     onPlotClick,
+    onSelectDrawing,
+    onUpdateDrawing,
     onHoverBar,
     onNeedMoreHistory,
   });
@@ -146,9 +173,12 @@ export function CustomChartCanvas({
     selectedDrawingId,
     activeTool,
     drawingsHidden,
+    drawingsLocked,
     spec,
     tfSeconds,
     onPlotClick,
+    onSelectDrawing,
+    onUpdateDrawing,
     onHoverBar,
     onNeedMoreHistory,
   };
@@ -175,14 +205,24 @@ export function CustomChartCanvas({
     active: false,
   });
   const interactionRef = useRef<InteractionMode | null>(null);
+  const drawingDragRef = useRef<DrawingDragMode | null>(null);
+  const lastCursorRef = useRef<string>('crosshair');
   const lastDatasetKeyRef = useRef<string>('');
   const hadDataRef = useRef<boolean>(false);
   const listenersRef = useRef<Set<() => void>>(new Set());
   const rafPendingRef = useRef<number | null>(null);
+  const crosshairRafRef = useRef<number | null>(null);
   const viewportNotifyRafRef = useRef<number | null>(null);
   const hoverRafRef = useRef<number | null>(null);
   const pendingHoverBarRef = useRef<HoveredCandleInfo | null | undefined>(undefined);
   const lastHoverTimeRef = useRef<number | null>(null);
+
+  const setCursor = useCallback((cursor: string) => {
+    const el = containerRef.current;
+    if (!el || lastCursorRef.current === cursor) return;
+    lastCursorRef.current = cursor;
+    el.style.cursor = cursor;
+  }, []);
 
   const notifyViewportListeners = useCallback(() => {
     if (listenersRef.current.size === 0 || viewportNotifyRafRef.current !== null) return;
@@ -207,13 +247,12 @@ export function CustomChartCanvas({
   }, []);
 
   const drawCrosshairFrame = useCallback(() => {
+    crosshairRafRef.current = null;
     const overlay = overlayCanvasRef.current;
     if (!overlay) return;
     let ctx = overlayCtxRef.current;
     if (!ctx) {
-      ctx =
-        overlay.getContext('2d', { alpha: true, desynchronized: true }) ??
-        overlay.getContext('2d');
+      ctx = overlay.getContext('2d', { alpha: true });
       overlayCtxRef.current = ctx;
     }
     if (!ctx) return;
@@ -340,15 +379,22 @@ export function CustomChartCanvas({
     ctx.restore();
   }, []);
 
+  const scheduleCrosshairDraw = useCallback(() => {
+    if (crosshairRafRef.current !== null || rafPendingRef.current !== null) return;
+    crosshairRafRef.current = window.requestAnimationFrame(drawCrosshairFrame);
+  }, [drawCrosshairFrame]);
+
   const drawFrame = useCallback(() => {
     rafPendingRef.current = null;
+    if (crosshairRafRef.current !== null) {
+      window.cancelAnimationFrame(crosshairRafRef.current);
+      crosshairRafRef.current = null;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     let ctx = ctxRef.current;
     if (!ctx) {
-      ctx =
-        canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
-        canvas.getContext('2d');
+      ctx = canvas.getContext('2d', { alpha: false });
       ctxRef.current = ctx;
     }
     if (!ctx) return;
@@ -575,9 +621,11 @@ export function CustomChartCanvas({
     ctx.restore();
 
     // 6. Committed Drawings inside plot area (0ms frame-locked with candlesticks)
+    const activeDrag = drawingDragRef.current;
     drawDrawingsOnCanvas({
       ctx,
       drawings: propsRef.current.drawings,
+      overridePoints: activeDrag ? { id: activeDrag.id, points: activeDrag.currentPoints } : null,
       selectedId: propsRef.current.selectedDrawingId,
       activeToolIsCursor: propsRef.current.activeTool === 'cursor',
       drawingsHidden: propsRef.current.drawingsHidden,
@@ -682,10 +730,12 @@ export function CustomChartCanvas({
 
     scheduleDraw();
     notifyViewportListeners();
+  }, [instrument, timeframe, orderedCandles, scheduleDraw, notifyViewportListeners]);
+
+  // Redraw canvas when visual overlays/props update
+  useEffect(() => {
+    scheduleDraw();
   }, [
-    instrument,
-    timeframe,
-    orderedCandles,
     quote,
     theme,
     showVolume,
@@ -695,8 +745,8 @@ export function CustomChartCanvas({
     selectedDrawingId,
     activeTool,
     drawingsHidden,
+    drawingsLocked,
     scheduleDraw,
-    notifyViewportListeners,
   ]);
 
   // Observe container resize & sync cached rect
@@ -732,6 +782,9 @@ export function CustomChartCanvas({
       if (rafPendingRef.current !== null) {
         window.cancelAnimationFrame(rafPendingRef.current);
       }
+      if (crosshairRafRef.current !== null) {
+        window.cancelAnimationFrame(crosshairRafRef.current);
+      }
       if (viewportNotifyRafRef.current !== null) {
         window.cancelAnimationFrame(viewportNotifyRafRef.current);
       }
@@ -753,15 +806,55 @@ export function CustomChartCanvas({
     });
   }, []);
 
+  const plotXYToChartPoint = useCallback(
+    (x: number, y: number, applyMagnet: boolean): DrawingPoint | null => {
+      const list = candlesRef.current;
+      if (list.length === 0) return null;
+      const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+      const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+      const vp = viewportRef.current;
+      const logical = xToLogical(x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+      const time = logicalToTime(list, logical, propsRef.current.tfSeconds);
+      if (time === null) return null;
+      const { priceMin, priceMax } = computedPriceBoundsRef.current;
+      let price = yToPrice(y, priceMin, priceMax, plotHeight);
+
+      if (applyMagnet) {
+        const idx = findNearestCandleIndex(list, time);
+        const bar = list[idx];
+        const barLogical = timeToLogical(list, bar.time, propsRef.current.tfSeconds);
+        if (barLogical !== null) {
+          const barX = logicalToX(barLogical, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+          if (Math.abs(barX - x) < 28) {
+            const candidates = [bar.open, bar.high, bar.low, bar.close];
+            let bestPrice = price;
+            let bestDist = 24;
+            for (const cand of candidates) {
+              const cy = priceToY(cand, priceMin, priceMax, plotHeight);
+              const dist = Math.abs(cy - y);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestPrice = cand;
+              }
+            }
+            price = bestPrice;
+          }
+        }
+      }
+      return { time, price };
+    },
+    []
+  );
+
   const updateCrosshairByClient = useCallback(
     (clientX: number, clientY: number, active: boolean) => {
-      if (interactionRef.current) {
+      if (interactionRef.current || drawingDragRef.current) {
         return;
       }
       if (!active || !containerRef.current) {
         if (crosshairRef.current.active) {
           crosshairRef.current.active = false;
-          drawCrosshairFrame();
+          scheduleCrosshairDraw();
         }
         if (lastHoverTimeRef.current !== null) {
           lastHoverTimeRef.current = null;
@@ -775,20 +868,50 @@ export function CustomChartCanvas({
       const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
 
       if (x > plotWidth && y <= plotHeight) {
-        containerRef.current.style.cursor = 'ns-resize';
+        setCursor('ns-resize');
       } else if (y > plotHeight && x <= plotWidth) {
-        containerRef.current.style.cursor = 'ew-resize';
+        setCursor('ew-resize');
+      } else if (
+        x >= 0 &&
+        x <= plotWidth &&
+        y >= 0 &&
+        y <= plotHeight &&
+        propsRef.current.activeTool === 'cursor' &&
+        !propsRef.current.drawingsHidden &&
+        propsRef.current.drawings.length > 0
+      ) {
+        const { priceMin, priceMax } = computedPriceBoundsRef.current;
+        const hitCtx = {
+          drawings: propsRef.current.drawings,
+          selectedId: propsRef.current.selectedDrawingId,
+          drawingsHidden: propsRef.current.drawingsHidden,
+          drawingsLocked: propsRef.current.drawingsLocked,
+          candles: candlesRef.current,
+          tfSeconds: propsRef.current.tfSeconds,
+          plotWidth,
+          plotHeight,
+          barSpacing: viewportRef.current.barSpacing,
+          rightOffset: viewportRef.current.rightOffset,
+          priceMin,
+          priceMax,
+        };
+        const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
+        if (anchorHit) {
+          setCursor(anchorHit.cursor);
+        } else {
+          const itemHit = hitTestDrawings(x, y, hitCtx);
+          setCursor(itemHit ? itemHit.cursor : 'crosshair');
+        }
       } else {
-        containerRef.current.style.cursor = 'crosshair';
+        setCursor('crosshair');
       }
 
       if (x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight) {
         const prev = crosshairRef.current;
-        if (prev.active && prev.x === x && prev.y === y) {
-          return;
+        if (!prev.active || prev.x !== x || prev.y !== y) {
+          crosshairRef.current = { x, y, active: true };
+          scheduleCrosshairDraw();
         }
-        crosshairRef.current = { x, y, active: true };
-        drawCrosshairFrame();
 
         const list = candlesRef.current;
         if (list.length > 0) {
@@ -821,7 +944,7 @@ export function CustomChartCanvas({
       } else {
         if (crosshairRef.current.active) {
           crosshairRef.current = { x, y, active: false };
-          drawCrosshairFrame();
+          scheduleCrosshairDraw();
         }
         if (lastHoverTimeRef.current !== null) {
           lastHoverTimeRef.current = null;
@@ -829,7 +952,7 @@ export function CustomChartCanvas({
         }
       }
     },
-    [drawCrosshairFrame, scheduleHoverBar]
+    [scheduleCrosshairDraw, scheduleHoverBar, setCursor]
   );
 
   const zoomAtClient = useCallback(
@@ -945,13 +1068,69 @@ export function CustomChartCanvas({
       },
       updateCrosshair: updateCrosshairByClient,
       zoomAtClientPos: zoomAtClient,
+      hitTestDrawingAtClient: (clientX: number, clientY: number) => {
+        const x = clientX - rectRef.current.left;
+        const y = clientY - rectRef.current.top;
+        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+        if (x < 0 || x > plotWidth || y < 0 || y > plotHeight) return null;
+        const { priceMin, priceMax } = computedPriceBoundsRef.current;
+        const hit = hitTestDrawings(x, y, {
+          drawings: propsRef.current.drawings,
+          selectedId: propsRef.current.selectedDrawingId,
+          drawingsHidden: propsRef.current.drawingsHidden,
+          drawingsLocked: propsRef.current.drawingsLocked,
+          candles: candlesRef.current,
+          tfSeconds: propsRef.current.tfSeconds,
+          plotWidth,
+          plotHeight,
+          barSpacing: viewportRef.current.barSpacing,
+          rightOffset: viewportRef.current.rightOffset,
+          priceMin,
+          priceMax,
+        });
+        return hit ? hit.item : null;
+      },
     }),
     [getCurrentPriceBounds, scheduleDraw, notifyViewportListeners, updateCrosshairByClient, zoomAtClient]
   );
 
-  // Pointer Drag Interactions (Plot Pan, Price Axis Drag-Scale, Time Axis Drag-Scale)
+  // Pointer Drag Interactions (Drawing Drag/Resize, Plot Pan, Price Axis Drag-Scale, Time Axis Drag-Scale)
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      const drag = drawingDragRef.current;
+      if (drag) {
+        const x = e.clientX - rectRef.current.left;
+        const y = e.clientY - rectRef.current.top;
+        const plotWidth = Math.max(50, sizeRef.current.width - PRICE_AXIS_WIDTH);
+        const plotHeight = Math.max(50, sizeRef.current.height - TIME_AXIS_HEIGHT);
+        const pt = plotXYToChartPoint(
+          x,
+          y,
+          drag.kind === 'handle' && propsRef.current.magnetEnabled
+        );
+        if (!pt) return;
+
+        if (drag.kind === 'handle') {
+          drag.currentPoints = drag.origPoints.map((p, idx) =>
+            idx === drag.pointIndex ? pt : p
+          );
+        } else {
+          const dt = pt.time - drag.startPoint.time;
+          const dp = pt.price - drag.startPoint.price;
+          drag.currentPoints = drag.origPoints.map((p) => ({
+            time: p.time + dt,
+            price: p.price + dp,
+          }));
+        }
+
+        if (x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight) {
+          crosshairRef.current = { x, y, active: true };
+        }
+        scheduleDraw();
+        return;
+      }
+
       const mode = interactionRef.current;
       const el = containerRef.current;
       if (!mode || !el) return;
@@ -1005,11 +1184,19 @@ export function CustomChartCanvas({
     };
 
     const onUp = (e: PointerEvent) => {
-      const wasActive = interactionRef.current !== null;
+      const drag = drawingDragRef.current;
+      const wasActive = interactionRef.current !== null || drag !== null;
+      drawingDragRef.current = null;
       interactionRef.current = null;
+
+      if (drag) {
+        propsRef.current.onUpdateDrawing?.(drag.id, drag.currentPoints);
+        scheduleDraw();
+      }
+
       const el = containerRef.current;
       if (el) {
-        el.style.cursor = 'crosshair';
+        setCursor('crosshair');
         if (el.hasPointerCapture(e.pointerId)) {
           try {
             el.releasePointerCapture(e.pointerId);
@@ -1031,9 +1218,9 @@ export function CustomChartCanvas({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [scheduleDraw, notifyViewportListeners, updateCrosshairByClient]);
+  }, [plotXYToChartPoint, scheduleDraw, notifyViewportListeners, updateCrosshairByClient, setCursor]);
 
-  // Attach native pointerrawupdate + pointermove + wheel listeners for lowest possible crosshair latency
+  // Attach native pointermove + wheel listeners coalesced via requestAnimationFrame for tear-free crosshair
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -1052,13 +1239,11 @@ export function CustomChartCanvas({
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('pointerrawupdate', onPointerHover as EventListener, { passive: true });
     el.addEventListener('pointermove', onPointerHover, { passive: true });
     el.addEventListener('pointerleave', onPointerLeaveNative, { passive: true });
 
     return () => {
       el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('pointerrawupdate', onPointerHover as EventListener);
       el.removeEventListener('pointermove', onPointerHover);
       el.removeEventListener('pointerleave', onPointerLeaveNative);
     };
@@ -1087,7 +1272,7 @@ export function CustomChartCanvas({
         origMin: bounds.priceMin,
         origMax: bounds.priceMax,
       };
-      containerRef.current.style.cursor = 'ns-resize';
+      setCursor('ns-resize');
     } else if (y > plotHeight && x <= plotWidth) {
       const anchorLogical = xToLogical(
         x,
@@ -1102,8 +1287,59 @@ export function CustomChartCanvas({
         origBarSpacing: viewportRef.current.barSpacing,
         anchorLogical,
       };
-      containerRef.current.style.cursor = 'ew-resize';
+      setCursor('ew-resize');
     } else if (x <= plotWidth && y <= plotHeight) {
+      if (propsRef.current.activeTool === 'cursor' && !propsRef.current.drawingsHidden) {
+        const hitCtx = {
+          drawings: propsRef.current.drawings,
+          selectedId: propsRef.current.selectedDrawingId,
+          drawingsHidden: propsRef.current.drawingsHidden,
+          drawingsLocked: propsRef.current.drawingsLocked,
+          candles: candlesRef.current,
+          tfSeconds: propsRef.current.tfSeconds,
+          plotWidth,
+          plotHeight,
+          barSpacing: viewportRef.current.barSpacing,
+          rightOffset: viewportRef.current.rightOffset,
+          priceMin: bounds.priceMin,
+          priceMax: bounds.priceMax,
+        };
+        const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
+        if (anchorHit) {
+          const item = propsRef.current.drawings.find((d) => d.id === anchorHit.id);
+          if (item) {
+            drawingDragRef.current = {
+              kind: 'handle',
+              id: item.id,
+              pointIndex: anchorHit.pointIndex,
+              origPoints: item.points,
+              currentPoints: item.points,
+            };
+            setCursor('grabbing');
+            return;
+          }
+        }
+
+        const itemHit = hitTestDrawings(x, y, hitCtx);
+        if (itemHit) {
+          propsRef.current.onSelectDrawing?.(itemHit.item.id);
+          if (!propsRef.current.drawingsLocked) {
+            const startPoint = plotXYToChartPoint(x, y, false);
+            if (startPoint) {
+              drawingDragRef.current = {
+                kind: 'move',
+                id: itemHit.item.id,
+                startPoint,
+                origPoints: itemHit.item.points,
+                currentPoints: itemHit.item.points,
+              };
+              setCursor('grabbing');
+            }
+          }
+          return;
+        }
+      }
+
       propsRef.current.onPlotClick?.();
       interactionRef.current = {
         kind: 'pan',
@@ -1113,7 +1349,7 @@ export function CustomChartCanvas({
         origMin: bounds.priceMin,
         origMax: bounds.priceMax,
       };
-      containerRef.current.style.cursor = 'grabbing';
+      setCursor('grabbing');
     }
   };
 

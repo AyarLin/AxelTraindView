@@ -15,23 +15,16 @@ interface DrawingCanvasProps {
   candles: CandleBar[];
   theme: 'dark' | 'light';
   activeTool: DrawingToolType;
-  drawings: DrawingItem[];
   selectedId: string | null;
   onSelectDrawing: (id: string | null) => void;
   onAddDrawing: (item: DrawingItem) => void;
-  onUpdateDrawing: (id: string, points: DrawingPoint[]) => void;
   onDeleteDrawing: (id: string) => void;
   onCancelTool: () => void;
   color: string;
   lineWidth: number;
   magnetEnabled: boolean;
   drawingsLocked: boolean;
-  drawingsHidden: boolean;
 }
-
-type DragState =
-  | { mode: 'handle'; id: string; pointIndex: number }
-  | { mode: 'move'; id: string; startPoint: DrawingPoint; origPoints: DrawingPoint[] };
 
 export function DrawingCanvas({
   chartApi,
@@ -40,18 +33,15 @@ export function DrawingCanvas({
   candles,
   theme,
   activeTool,
-  drawings,
   selectedId,
   onSelectDrawing,
   onAddDrawing,
-  onUpdateDrawing,
   onDeleteDrawing,
   onCancelTool,
   color,
   lineWidth,
   magnetEnabled,
   drawingsLocked,
-  drawingsHidden,
 }: DrawingCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
@@ -61,8 +51,9 @@ export function DrawingCanvas({
   const [measureBox, setMeasureBox] = useState<{ p1: DrawingPoint; p2: DrawingPoint; locked: boolean } | null>(null);
   const [textPrompt, setTextPrompt] = useState<{ x: number; y: number; point: DrawingPoint } | null>(null);
   const [textContent, setTextContent] = useState('');
-  const [dragState, setDragState] = useState<DragState | null>(null);
   const [, setRenderTick] = useState(0);
+  const moveRafRef = useRef<number | null>(null);
+  const pendingMoveRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
   const spec = INSTRUMENTS[instrument];
   const tfSeconds = useMemo(
@@ -72,6 +63,18 @@ export function DrawingCanvas({
 
   // Ordered deduplicated candles for magnet snapping
   const orderedCandles = useMemo(() => {
+    let isSortedUnique = true;
+    let prevTime = -Infinity;
+    for (let i = 0; i < candles.length; i++) {
+      const t = candles[i].time;
+      if (!Number.isFinite(t) || t <= prevTime) {
+        isSortedUnique = false;
+        break;
+      }
+      prevTime = t;
+    }
+    if (isSortedUnique) return candles;
+
     const map = new Map<number, CandleBar>();
     for (const c of candles) {
       if (Number.isFinite(c.time)) map.set(c.time, c);
@@ -101,7 +104,6 @@ export function DrawingCanvas({
 
   const needsViewportSyncRef = useRef(false);
   needsViewportSyncRef.current =
-    (!drawingsHidden && drawings.length > 0) ||
     draftPoints.length > 0 ||
     brushPoints !== null ||
     measureBox !== null ||
@@ -128,17 +130,25 @@ export function DrawingCanvas({
     };
   }, [chartApi]);
 
-  // Forward wheel zoom/pan events to the underlying chart canvas when drawing tools or hit-targets capture pointer events
+  // Forward wheel zoom/pan events to the underlying chart canvas when drawing tools capture pointer events
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || !chartApi) return;
+    if (!el || !chartApi || activeTool === 'cursor') return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       chartApi.zoomAtClientPos(e.clientX, e.clientY, e.deltaX, e.deltaY);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [chartApi]);
+  }, [chartApi, activeTool]);
+
+  useEffect(() => {
+    return () => {
+      if (moveRafRef.current !== null) {
+        window.cancelAnimationFrame(moveRafRef.current);
+      }
+    };
+  }, []);
 
   // Convert screen (x, y) -> chart (time, price), with optional weak magnet snap to OHLC
   const screenToChart = useCallback(
@@ -193,46 +203,23 @@ export function DrawingCanvas({
     [chartApi]
   );
 
-  // Global mouse move/up for dragging handles, moving drawings, and freehand brush
+  // Global mouse move/up for freehand brush drawing
   useEffect(() => {
-    if (!dragState && !brushPoints) return;
+    if (!brushPoints) return;
 
     const handleMove = (e: MouseEvent) => {
       const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
       if (!coords) return;
 
-      if (brushPoints) {
-        setBrushPoints((prev) => {
-          if (!prev) return null;
-          const last = prev[prev.length - 1];
-          const lastPx = last ? chartToScreen(last) : null;
-          if (lastPx && Math.hypot(coords.x - lastPx.x, coords.y - lastPx.y) < 4) {
-            return prev;
-          }
-          return [...prev, coords.point];
-        });
-        return;
-      }
-
-      if (dragState) {
-        const target = drawings.find((d) => d.id === dragState.id);
-        if (!target) return;
-
-        if (dragState.mode === 'handle') {
-          const nextPts = target.points.map((pt, i) =>
-            i === dragState.pointIndex ? coords.point : pt
-          );
-          onUpdateDrawing(dragState.id, nextPts);
-        } else if (dragState.mode === 'move') {
-          const dt = coords.point.time - dragState.startPoint.time;
-          const dp = coords.point.price - dragState.startPoint.price;
-          const nextPts = dragState.origPoints.map((pt) => ({
-            time: pt.time + dt,
-            price: pt.price + dp,
-          }));
-          onUpdateDrawing(dragState.id, nextPts);
+      setBrushPoints((prev) => {
+        if (!prev) return null;
+        const last = prev[prev.length - 1];
+        const lastPx = last ? chartToScreen(last) : null;
+        if (lastPx && Math.hypot(coords.x - lastPx.x, coords.y - lastPx.y) < 4) {
+          return prev;
         }
-      }
+        return [...prev, coords.point];
+      });
     };
 
     const handleUp = () => {
@@ -246,7 +233,6 @@ export function DrawingCanvas({
         });
       }
       setBrushPoints(null);
-      setDragState(null);
     };
 
     window.addEventListener('mousemove', handleMove);
@@ -256,13 +242,10 @@ export function DrawingCanvas({
       window.removeEventListener('mouseup', handleUp);
     };
   }, [
-    dragState,
     brushPoints,
-    drawings,
     screenToChart,
     chartToScreen,
     magnetEnabled,
-    onUpdateDrawing,
     onAddDrawing,
     color,
     lineWidth,
@@ -309,12 +292,17 @@ export function DrawingCanvas({
     if (e.button !== 0 || activeTool === 'cursor') return;
     if (textPrompt) return;
 
-    const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
-    if (!coords) return;
-
     if (activeTool === 'eraser') {
+      const hit = chartApi?.hitTestDrawingAtClient(e.clientX, e.clientY);
+      if (hit) {
+        onDeleteDrawing(hit.id);
+        if (selectedId === hit.id) onSelectDrawing(null);
+      }
       return;
     }
+
+    const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
+    if (!coords) return;
 
     if (activeTool === 'horizontal') {
       onAddDrawing({
@@ -387,16 +375,32 @@ export function DrawingCanvas({
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    chartApi?.updateCrosshair(e.clientX, e.clientY, true);
     if (activeTool === 'cursor') return;
-    const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
-    if (!coords) return;
-    setMouseScreen({ x: coords.x, y: coords.y });
-    setMouseChart(coords.point);
+    chartApi?.updateCrosshair(e.clientX, e.clientY, true);
 
-    if (activeTool === 'measure' && measureBox && !measureBox.locked) {
-      setMeasureBox({ p1: measureBox.p1, p2: coords.point, locked: false });
-    }
+    const needsPreview =
+      draftPoints.length > 0 ||
+      (activeTool === 'measure' && measureBox !== null && !measureBox.locked) ||
+      magnetEnabled;
+    if (!needsPreview) return;
+
+    pendingMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
+    if (moveRafRef.current !== null) return;
+    moveRafRef.current = window.requestAnimationFrame(() => {
+      moveRafRef.current = null;
+      const pos = pendingMoveRef.current;
+      if (!pos) return;
+      const coords = screenToChart(pos.clientX, pos.clientY, magnetEnabled);
+      if (!coords) return;
+      setMouseScreen({ x: coords.x, y: coords.y });
+      setMouseChart(coords.point);
+
+      if (activeTool === 'measure') {
+        setMeasureBox((prev) =>
+          prev && !prev.locked ? { p1: prev.p1, p2: coords.point, locked: false } : prev
+        );
+      }
+    });
   };
 
   const handleCanvasMouseLeave = () => {
@@ -422,37 +426,6 @@ export function DrawingCanvas({
     setTextContent('');
   };
 
-  const handleItemMouseDown = (item: DrawingItem, e: React.MouseEvent) => {
-    if (activeTool === 'eraser') {
-      e.stopPropagation();
-      onDeleteDrawing(item.id);
-      if (selectedId === item.id) onSelectDrawing(null);
-      return;
-    }
-    if (activeTool !== 'cursor') return;
-    e.stopPropagation();
-    onSelectDrawing(item.id);
-
-    if (!drawingsLocked) {
-      const coords = screenToChart(e.clientX, e.clientY, false);
-      if (coords) {
-        setDragState({
-          mode: 'move',
-          id: item.id,
-          startPoint: coords.point,
-          origPoints: item.points,
-        });
-      }
-    }
-  };
-
-  const handleAnchorMouseDown = (id: string, pointIndex: number, e: React.MouseEvent) => {
-    if (activeTool !== 'cursor' || drawingsLocked) return;
-    e.stopPropagation();
-    onSelectDrawing(id);
-    setDragState({ mode: 'handle', id, pointIndex });
-  };
-
   const renderArrowHead = (x1: number, y1: number, x2: number, y2: number, strokeColor: string, width: number) => {
     const angle = Math.atan2(y2 - y1, x2 - x1);
     const len = 8 + width * 1.5;
@@ -476,7 +449,6 @@ export function DrawingCanvas({
 
   const canvasInteractive = activeTool !== 'cursor';
   const hasSvgContent =
-    (!drawingsHidden && drawings.length > 0) ||
     draftPoints.length > 0 ||
     (brushPoints !== null && brushPoints.length > 1) ||
     measureBox !== null ||
@@ -499,264 +471,6 @@ export function DrawingCanvas({
     >
       {hasSvgContent && (
         <svg className="w-full h-full overflow-hidden">
-        {!drawingsHidden &&
-          drawings.map((item) => {
-            const isSelected = item.id === selectedId && activeTool === 'cursor';
-            const pointerClass =
-              activeTool === 'cursor' || activeTool === 'eraser'
-                ? 'pointer-events-auto'
-                : 'pointer-events-none';
-
-            if (item.points.length === 0) return null;
-            const s1 = chartToScreen(item.points[0]);
-            if (!s1) return null;
-
-            if (item.type === 'horizontal') {
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-ns-resize'}`}
-                >
-                  <line x1={0} y1={s1.y} x2="100%" y2={s1.y} stroke="transparent" strokeWidth={12} />
-                  {isSelected && (
-                    <circle cx={180} cy={s1.y} r={7} fill="transparent" />
-                  )}
-                </g>
-              );
-            }
-
-            if (item.type === 'text') {
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-move'}`}
-                >
-                  <text
-                    x={s1.x}
-                    y={s1.y}
-                    fill="transparent"
-                    fontSize="13"
-                    fontWeight="600"
-                    fontFamily="Plus Jakarta Sans, sans-serif"
-                  >
-                    {item.text}
-                  </text>
-                  {isSelected && (
-                    <circle cx={s1.x - 8} cy={s1.y - 4} r={6} fill="transparent" />
-                  )}
-                </g>
-              );
-            }
-
-            if (item.type === 'brush') {
-              const screenPts = item.points
-                .map((p) => chartToScreen(p))
-                .filter((p): p is { x: number; y: number } => p !== null);
-              if (screenPts.length < 2) return null;
-              const pointsAttr = screenPts.map((p) => `${p.x},${p.y}`).join(' ');
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} cursor-pointer`}
-                >
-                  <polyline
-                    points={pointsAttr}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={14}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </g>
-              );
-            }
-
-            if (item.points.length < 2) return null;
-            const s2 = chartToScreen(item.points[1]);
-            if (!s2) return null;
-
-            if (item.type === 'trendline' || item.type === 'arrow' || item.type === 'ray') {
-              let endX = s2.x;
-              let endY = s2.y;
-              if (item.type === 'ray') {
-                const dx = s2.x - s1.x;
-                const dy = s2.y - s1.y;
-                const len = Math.hypot(dx, dy);
-                if (len > 0.5) {
-                  endX = s1.x + (dx / len) * 3000;
-                  endY = s1.y + (dy / len) * 3000;
-                }
-              }
-
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-move'}`}
-                >
-                  <line
-                    x1={s1.x}
-                    y1={s1.y}
-                    x2={endX}
-                    y2={endY}
-                    stroke="transparent"
-                    strokeWidth={14}
-                    strokeLinecap="round"
-                  />
-                  {isSelected &&
-                    [s1, s2].map((pt, idx) => (
-                      <circle
-                        key={idx}
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={7}
-                        fill="transparent"
-                        onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
-                        className="pointer-events-auto cursor-grab"
-                      />
-                    ))}
-                </g>
-              );
-            }
-
-            if (item.type === 'rectangle') {
-              const rx = Math.min(s1.x, s2.x);
-              const ry = Math.min(s1.y, s2.y);
-              const rw = Math.max(4, Math.abs(s2.x - s1.x));
-              const rh = Math.max(4, Math.abs(s2.y - s1.y));
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-move'}`}
-                >
-                  <rect
-                    x={rx}
-                    y={ry}
-                    width={rw}
-                    height={rh}
-                    fill="transparent"
-                    stroke="transparent"
-                    strokeWidth={10}
-                  />
-                  {isSelected &&
-                    [s1, s2].map((pt, idx) => (
-                      <circle
-                        key={idx}
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={7}
-                        fill="transparent"
-                        onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
-                        className="pointer-events-auto cursor-nwse-resize"
-                      />
-                    ))}
-                </g>
-              );
-            }
-
-            if (item.type === 'fib') {
-              const x1 = Math.min(s1.x, s2.x);
-              const x2 = Math.max(s1.x, s2.x);
-              const dy = s2.y - s1.y;
-              const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-move'}`}
-                >
-                  <line
-                    x1={s1.x}
-                    y1={s1.y}
-                    x2={s2.x}
-                    y2={s2.y}
-                    stroke="transparent"
-                    strokeWidth={10}
-                  />
-                  {levels.map((lvl) => {
-                    const ly = s1.y + dy * lvl;
-                    return (
-                      <line
-                        key={lvl}
-                        x1={x1}
-                        y1={ly}
-                        x2={x2}
-                        y2={ly}
-                        stroke="transparent"
-                        strokeWidth={10}
-                      />
-                    );
-                  })}
-                  {isSelected &&
-                    [s1, s2].map((pt, idx) => (
-                      <circle
-                        key={idx}
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={7}
-                        fill="transparent"
-                        onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
-                        className="pointer-events-auto cursor-grab"
-                      />
-                    ))}
-                </g>
-              );
-            }
-
-            if ((item.type === 'long' || item.type === 'short') && item.points.length >= 3) {
-              const s3 = chartToScreen(item.points[2]);
-              if (!s3) return null;
-              const leftX = Math.min(s1.x, s2.x);
-              const rightX = Math.max(s1.x, s2.x);
-              const boxW = Math.max(40, rightX - leftX);
-
-              return (
-                <g
-                  key={item.id}
-                  onMouseDown={(e) => handleItemMouseDown(item, e)}
-                  className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-move'}`}
-                >
-                  <rect
-                    x={leftX}
-                    y={Math.min(s1.y, s2.y)}
-                    width={boxW}
-                    height={Math.max(4, Math.abs(s2.y - s1.y))}
-                    fill="transparent"
-                    stroke="transparent"
-                    strokeWidth={6}
-                  />
-                  <rect
-                    x={leftX}
-                    y={Math.min(s1.y, s3.y)}
-                    width={boxW}
-                    height={Math.max(4, Math.abs(s3.y - s1.y))}
-                    fill="transparent"
-                    stroke="transparent"
-                    strokeWidth={6}
-                  />
-                  {isSelected &&
-                    [s1, s2, s3].map((pt, idx) => (
-                      <circle
-                        key={idx}
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={7}
-                        fill="transparent"
-                        onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
-                        className="pointer-events-auto cursor-grab"
-                      />
-                    ))}
-                </g>
-              );
-            }
-
-            return null;
-          })}
 
         {/* In-progress 2-point draft preview */}
         {draftPoints.length === 1 && mouseScreen && (() => {

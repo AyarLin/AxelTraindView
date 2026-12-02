@@ -220,9 +220,9 @@ export function ForexChart({
     }
   };
 
-  const handleUpdateDrawing = (id: string, points: DrawingPoint[]) => {
+  const handleUpdateDrawing = useCallback((id: string, points: DrawingPoint[]) => {
     setDrawings((prev) => prev.map((d) => (d.id === id ? { ...d, points } : d)));
-  };
+  }, []);
 
   const handleDeleteDrawing = (id: string) => {
     setDrawings((prev) => prev.filter((d) => d.id !== id));
@@ -419,7 +419,10 @@ export function ForexChart({
             selectedDrawingId={selectedDrawingId}
             activeTool={activeTool}
             drawingsHidden={drawingsHidden}
+            drawingsLocked={drawingsLocked}
             onPlotClick={handlePlotClick}
+            onSelectDrawing={setSelectedDrawingId}
+            onUpdateDrawing={handleUpdateDrawing}
             onHoverBar={handleHoverBar}
             onNeedMoreHistory={onLoadMoreHistory}
           />
@@ -437,7 +440,7 @@ export function ForexChart({
             onDeleteSelected={() => selectedDrawingId && handleDeleteDrawing(selectedDrawingId)}
           />
 
-          {/* Interactive Drawing Overlay synced directly with CustomChartCanvas */}
+          {/* Interactive Drawing Creation Overlay synced directly with CustomChartCanvas */}
           <DrawingCanvas
             chartApi={chartApi}
             instrument={instrument}
@@ -445,18 +448,15 @@ export function ForexChart({
             candles={candles}
             theme={theme}
             activeTool={activeTool}
-            drawings={drawings}
             selectedId={selectedDrawingId}
             onSelectDrawing={setSelectedDrawingId}
             onAddDrawing={handleAddDrawing}
-            onUpdateDrawing={handleUpdateDrawing}
             onDeleteDrawing={handleDeleteDrawing}
             onCancelTool={() => setActiveTool('cursor')}
             color={drawingColor}
             lineWidth={drawingWidth}
             magnetEnabled={magnetEnabled}
             drawingsLocked={drawingsLocked}
-            drawingsHidden={drawingsHidden}
           />
 
           {/* Historical Scrollback Indicator */}

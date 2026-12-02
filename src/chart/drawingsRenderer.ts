@@ -1,10 +1,11 @@
-import type { DrawingItem } from '../types/drawings';
+import type { DrawingItem, DrawingPoint } from '../types/drawings';
 import type { CandleBar, InstrumentSpec } from '../types/forex';
 import { logicalToX, priceToY, timeToLogical } from './chartMath';
 
 export interface DrawingsRenderParams {
   ctx: CanvasRenderingContext2D;
   drawings: DrawingItem[];
+  overridePoints?: { id: string; points: DrawingPoint[] } | null;
   selectedId: string | null;
   activeToolIsCursor: boolean;
   drawingsHidden: boolean;
@@ -69,6 +70,7 @@ function drawArrowHead(
 export function drawDrawingsOnCanvas({
   ctx,
   drawings,
+  overridePoints = null,
   selectedId,
   activeToolIsCursor,
   drawingsHidden,
@@ -96,10 +98,12 @@ export function drawDrawingsOnCanvas({
   };
 
   for (const rawItem of drawings) {
-    if (rawItem.points.length === 0) continue;
+    const points =
+      overridePoints && overridePoints.id === rawItem.id ? overridePoints.points : rawItem.points;
+    if (points.length === 0) continue;
     const color = resolveColor(rawItem.color, theme);
     const isSelected = rawItem.id === selectedId && activeToolIsCursor;
-    const s1 = project(rawItem.points[0].time, rawItem.points[0].price);
+    const s1 = project(points[0].time, points[0].price);
     if (!s1) continue;
 
     ctx.save();
@@ -120,7 +124,7 @@ export function drawDrawingsOnCanvas({
       ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
-      ctx.fillText(rawItem.points[0].price.toFixed(spec.decimals), 14, s1.y - 5);
+      ctx.fillText(points[0].price.toFixed(spec.decimals), 14, s1.y - 5);
 
       if (isSelected) {
         drawAnchorHandle(ctx, 180, s1.y, color);
@@ -152,7 +156,7 @@ export function drawDrawingsOnCanvas({
 
     if (rawItem.type === 'brush') {
       const pts: { x: number; y: number }[] = [];
-      for (const p of rawItem.points) {
+      for (const p of points) {
         const sp = project(p.time, p.price);
         if (sp) pts.push(sp);
       }
@@ -172,11 +176,11 @@ export function drawDrawingsOnCanvas({
       continue;
     }
 
-    if (rawItem.points.length < 2) {
+    if (points.length < 2) {
       ctx.restore();
       continue;
     }
-    const s2 = project(rawItem.points[1].time, rawItem.points[1].price);
+    const s2 = project(points[1].time, points[1].price);
     if (!s2) {
       ctx.restore();
       continue;
@@ -241,7 +245,7 @@ export function drawDrawingsOnCanvas({
       const x1 = Math.min(s1.x, s2.x);
       const x2 = Math.max(s1.x, s2.x);
       const dy = s2.y - s1.y;
-      const dp = rawItem.points[1].price - rawItem.points[0].price;
+      const dp = points[1].price - points[0].price;
       const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 
       ctx.save();
@@ -264,7 +268,7 @@ export function drawDrawingsOnCanvas({
 
       for (const lvl of levels) {
         const ly = s1.y + dy * lvl;
-        const levelPrice = rawItem.points[0].price + dp * lvl;
+        const levelPrice = points[0].price + dp * lvl;
         ctx.beginPath();
         ctx.moveTo(x1, ly);
         ctx.lineTo(x2, ly);
@@ -280,8 +284,8 @@ export function drawDrawingsOnCanvas({
       continue;
     }
 
-    if ((rawItem.type === 'long' || rawItem.type === 'short') && rawItem.points.length >= 3) {
-      const s3 = project(rawItem.points[2].time, rawItem.points[2].price);
+    if ((rawItem.type === 'long' || rawItem.type === 'short') && points.length >= 3) {
+      const s3 = project(points[2].time, points[2].price);
       if (!s3) {
         ctx.restore();
         continue;
@@ -290,9 +294,9 @@ export function drawDrawingsOnCanvas({
       const leftX = Math.min(s1.x, s2.x);
       const rightX = Math.max(s1.x, s2.x);
       const boxW = Math.max(40, rightX - leftX);
-      const entryP = rawItem.points[0].price;
-      const tpP = rawItem.points[1].price;
-      const slP = rawItem.points[2].price;
+      const entryP = points[0].price;
+      const tpP = points[1].price;
+      const slP = points[2].price;
       const reward = Math.abs(tpP - entryP);
       const risk = Math.abs(entryP - slP);
       const rr = risk > 0 ? (reward / risk).toFixed(2) : '—';

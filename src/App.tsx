@@ -278,16 +278,28 @@ export default function App() {
         if (latestCandlesRes.candles.length > 0) {
           setCandles((prev) => {
             if (prev.length === 0) return prev;
-            const next = [...prev];
+            let next: CandleBar[] | null = null;
             for (const bar of latestCandlesRes.candles) {
-              const idx = next.findIndex((c) => c.time === bar.time);
+              const target = next ?? prev;
+              const idx = target.findIndex((c) => c.time === bar.time);
               if (idx >= 0) {
-                next[idx] = bar;
-              } else if (bar.time > next[next.length - 1].time) {
+                const existing = target[idx];
+                if (
+                  existing.open !== bar.open ||
+                  existing.high !== bar.high ||
+                  existing.low !== bar.low ||
+                  existing.close !== bar.close ||
+                  existing.volume !== bar.volume
+                ) {
+                  if (!next) next = [...prev];
+                  next[idx] = bar;
+                }
+              } else if (bar.time > target[target.length - 1].time) {
+                if (!next) next = [...prev];
                 next.push(bar);
               }
             }
-            return next;
+            return next ?? prev;
           });
         }
       } catch (err) {
