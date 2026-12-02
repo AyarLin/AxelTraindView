@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
 } from 'react';
+import type { DrawingItem, DrawingToolType } from '../types/drawings';
 import {
   INSTRUMENTS,
   TIMEFRAMES,
@@ -30,6 +31,7 @@ import {
   yToPrice,
   type ChartViewportState,
 } from './chartMath';
+import { drawDrawingsOnCanvas } from './drawingsRenderer';
 
 export interface ChartCoordinateApi {
   timeToCoordinate: (time: number) => number | null;
@@ -62,6 +64,11 @@ interface CustomChartCanvasProps {
   showVolume: boolean;
   showBidAsk: boolean;
   magnetEnabled: boolean;
+  drawings?: DrawingItem[];
+  selectedDrawingId?: string | null;
+  activeTool?: DrawingToolType;
+  drawingsHidden?: boolean;
+  onPlotClick?: () => void;
   onHoverBar: (bar: HoveredCandleInfo | null) => void;
   onNeedMoreHistory?: () => void;
 }
@@ -70,6 +77,8 @@ type InteractionMode =
   | { kind: 'pan'; startX: number; startY: number; origRightOffset: number; origMin: number; origMax: number }
   | { kind: 'priceScale'; startY: number; origMin: number; origMax: number }
   | { kind: 'timeScale'; startX: number; origBarSpacing: number; anchorLogical: number };
+
+const EMPTY_DRAWINGS: DrawingItem[] = [];
 
 export function CustomChartCanvas({
   ref,
@@ -81,11 +90,17 @@ export function CustomChartCanvas({
   showVolume,
   showBidAsk,
   magnetEnabled,
+  drawings = EMPTY_DRAWINGS,
+  selectedDrawingId = null,
+  activeTool = 'cursor',
+  drawingsHidden = false,
+  onPlotClick,
   onHoverBar,
   onNeedMoreHistory,
 }: CustomChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const spec = INSTRUMENTS[instrument];
   const tfSeconds = useMemo(
@@ -112,8 +127,13 @@ export function CustomChartCanvas({
     showVolume,
     showBidAsk,
     magnetEnabled,
+    drawings,
+    selectedDrawingId,
+    activeTool,
+    drawingsHidden,
     spec,
     tfSeconds,
+    onPlotClick,
     onHoverBar,
     onNeedMoreHistory,
   });
@@ -122,8 +142,13 @@ export function CustomChartCanvas({
     showVolume,
     showBidAsk,
     magnetEnabled,
+    drawings,
+    selectedDrawingId,
+    activeTool,
+    drawingsHidden,
     spec,
     tfSeconds,
+    onPlotClick,
     onHoverBar,
     onNeedMoreHistory,
   };
@@ -143,6 +168,7 @@ export function CustomChartCanvas({
   const sizeRef = useRef<{ width: number; height: number }>({ width: 800, height: 500 });
   const rectRef = useRef<{ left: number; top: number }>({ left: 0, top: 0 });
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const overlayCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const crosshairRef = useRef<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
@@ -154,6 +180,8 @@ export function CustomChartCanvas({
   const listenersRef = useRef<Set<() => void>>(new Set());
   const rafPendingRef = useRef<number | null>(null);
   const viewportNotifyRafRef = useRef<number | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingHoverBarRef = useRef<HoveredCandleInfo | null | undefined>(undefined);
   const lastHoverTimeRef = useRef<number | null>(null);
 
   const notifyViewportListeners = useCallback(() => {
@@ -176,6 +204,140 @@ export function CustomChartCanvas({
     const firstLogical = xToLogical(0, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
     const lastLogical = xToLogical(plotWidth, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
     return computeVisiblePriceRange(list, firstLogical, lastLogical, propsRef.current.spec.minMove);
+  }, []);
+
+  const drawCrosshairFrame = useCallback(() => {
+    const overlay = overlayCanvasRef.current;
+    if (!overlay) return;
+    let ctx = overlayCtxRef.current;
+    if (!ctx) {
+      ctx =
+        overlay.getContext('2d', { alpha: true, desynchronized: true }) ??
+        overlay.getContext('2d');
+      overlayCtxRef.current = ctx;
+    }
+    if (!ctx) return;
+
+    const { width, height } = sizeRef.current;
+    if (width <= 0 || height <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
+    if (overlay.width !== targetW || overlay.height !== targetH) {
+      overlay.width = targetW;
+      overlay.height = targetH;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, targetW, targetH);
+
+    const list = candlesRef.current;
+    const ch = crosshairRef.current;
+    const plotWidth = Math.max(50, width - PRICE_AXIS_WIDTH);
+    const plotHeight = Math.max(50, height - TIME_AXIS_HEIGHT);
+
+    if (
+      list.length === 0 ||
+      !ch.active ||
+      ch.x < 0 ||
+      ch.x > plotWidth ||
+      ch.y < 0 ||
+      ch.y > plotHeight
+    ) {
+      return;
+    }
+
+    const {
+      theme: curTheme,
+      magnetEnabled: magnet,
+      spec: curSpec,
+      tfSeconds: curTfSec,
+    } = propsRef.current;
+    const vp = viewportRef.current;
+    const { priceMin, priceMax } = computedPriceBoundsRef.current;
+    const isDark = curTheme === 'dark';
+    const crosshairColor = isDark ? 'rgba(134, 147, 166, 0.45)' : 'rgba(71, 85, 105, 0.45)';
+    const tagBgColor = isDark ? '#1E2634' : '#334155';
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const hoverLogical = xToLogical(ch.x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
+    const snappedLogical = Math.round(hoverLogical);
+    const snappedX =
+      Math.floor(logicalToX(snappedLogical, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
+    const snappedTime = logicalToTime(list, snappedLogical, curTfSec);
+
+    const nearestBar =
+      snappedLogical >= 0 && snappedLogical < list.length ? list[snappedLogical] : null;
+
+    let snappedPrice: number;
+    let snappedY: number;
+
+    if (nearestBar && magnet && Math.abs(snappedX - ch.x) < Math.max(18, vp.barSpacing)) {
+      const ohlc = [nearestBar.open, nearestBar.high, nearestBar.low, nearestBar.close];
+      let bestP = ohlc[3];
+      let bestDist = Infinity;
+      for (const cand of ohlc) {
+        const cy = priceToY(cand, priceMin, priceMax, plotHeight);
+        const dist = Math.abs(cy - ch.y);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestP = cand;
+        }
+      }
+      snappedPrice = bestP;
+      snappedY = Math.floor(priceToY(bestP, priceMin, priceMax, plotHeight)) + 0.5;
+    } else {
+      snappedPrice = yToPrice(ch.y, priceMin, priceMax, plotHeight);
+      snappedY = Math.floor(ch.y) + 0.5;
+    }
+
+    // Clip dashed lines inside plot area
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, plotWidth, plotHeight);
+    ctx.clip();
+
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = crosshairColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(snappedX, 0);
+    ctx.lineTo(snappedX, plotHeight);
+    ctx.moveTo(0, snappedY);
+    ctx.lineTo(plotWidth, snappedY);
+    ctx.stroke();
+    ctx.restore();
+
+    // Axis crosshair pills
+    ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textBaseline = 'middle';
+
+    const pillY = priceToY(snappedPrice, priceMin, priceMax, plotHeight);
+    if (pillY >= 0 && pillY <= plotHeight) {
+      const boxH = 18;
+      const boxY = clamp(Math.round(pillY - boxH / 2), 1, plotHeight - boxH - 1);
+      ctx.fillStyle = tagBgColor;
+      ctx.fillRect(plotWidth + 1, boxY, PRICE_AXIS_WIDTH - 2, boxH);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'left';
+      ctx.fillText(snappedPrice.toFixed(curSpec.decimals), plotWidth + 8, boxY + boxH / 2 + 0.5);
+    }
+
+    if (snappedTime !== null) {
+      const label = formatCrosshairTimeLabel(snappedTime, curTfSec);
+      const pillW = Math.max(76, Math.round(label.length * 6.8 + 14));
+      const pillX = clamp(Math.round(snappedX - pillW / 2), 2, plotWidth - pillW - 2);
+      ctx.fillStyle = tagBgColor;
+      ctx.fillRect(pillX, plotHeight + 2, pillW, TIME_AXIS_HEIGHT - 4);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, pillX + pillW / 2, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
+    }
+
+    ctx.restore();
   }, []);
 
   const drawFrame = useCallback(() => {
@@ -209,7 +371,6 @@ export function CustomChartCanvas({
       theme: curTheme,
       showVolume: showVol,
       showBidAsk: showBA,
-      magnetEnabled: magnet,
       spec: curSpec,
       tfSeconds: curTfSec,
     } = propsRef.current;
@@ -218,8 +379,6 @@ export function CustomChartCanvas({
     const bgColor = isDark ? '#0B0E14' : '#F8FAFC';
     const borderColor = isDark ? '#1E2634' : '#CBD5E1';
     const axisTextColor = isDark ? '#8693A6' : '#475569';
-    const crosshairColor = isDark ? 'rgba(134, 147, 166, 0.45)' : 'rgba(71, 85, 105, 0.45)';
-    const tagBgColor = isDark ? '#1E2634' : '#334155';
 
     const plotWidth = Math.max(50, width - PRICE_AXIS_WIDTH);
     const plotHeight = Math.max(50, height - TIME_AXIS_HEIGHT);
@@ -241,6 +400,7 @@ export function CustomChartCanvas({
       ctx.lineTo(width, plotHeight + 0.5);
       ctx.stroke();
       ctx.restore();
+      drawCrosshairFrame();
       return;
     }
 
@@ -414,54 +574,24 @@ export function CustomChartCanvas({
     }
     ctx.restore();
 
-    // 6. Crosshair inside plot area
-    const ch = crosshairRef.current;
-    let snappedPrice: number | null = null;
-    let snappedX: number | null = null;
-    let snappedY: number | null = null;
-    let snappedTime: number | null = null;
-
-    if (ch.active && ch.x >= 0 && ch.x <= plotWidth && ch.y >= 0 && ch.y <= plotHeight) {
-      const hoverLogical = xToLogical(ch.x, list.length, plotWidth, vp.barSpacing, vp.rightOffset);
-      const snappedLogical = Math.round(hoverLogical);
-
-      snappedX = Math.floor(logicalToX(snappedLogical, list.length, plotWidth, vp.barSpacing, vp.rightOffset)) + 0.5;
-      snappedTime = logicalToTime(list, snappedLogical, curTfSec);
-
-      const nearestBar =
-        snappedLogical >= 0 && snappedLogical < list.length ? list[snappedLogical] : null;
-
-      if (nearestBar && magnet && Math.abs(snappedX - ch.x) < Math.max(18, vp.barSpacing)) {
-        const ohlc = [nearestBar.open, nearestBar.high, nearestBar.low, nearestBar.close];
-        let bestP = ohlc[3];
-        let bestDist = Infinity;
-        for (const cand of ohlc) {
-          const cy = priceToY(cand, priceMin, priceMax, plotHeight);
-          const dist = Math.abs(cy - ch.y);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestP = cand;
-          }
-        }
-        snappedPrice = bestP;
-        snappedY = Math.floor(priceToY(bestP, priceMin, priceMax, plotHeight)) + 0.5;
-      } else {
-        snappedPrice = yToPrice(ch.y, priceMin, priceMax, plotHeight);
-        snappedY = Math.floor(ch.y) + 0.5;
-      }
-
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = crosshairColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(snappedX, 0);
-      ctx.lineTo(snappedX, plotHeight);
-      ctx.moveTo(0, snappedY);
-      ctx.lineTo(plotWidth, snappedY);
-      ctx.stroke();
-      ctx.restore();
-    }
+    // 6. Committed Drawings inside plot area (0ms frame-locked with candlesticks)
+    drawDrawingsOnCanvas({
+      ctx,
+      drawings: propsRef.current.drawings,
+      selectedId: propsRef.current.selectedDrawingId,
+      activeToolIsCursor: propsRef.current.activeTool === 'cursor',
+      drawingsHidden: propsRef.current.drawingsHidden,
+      theme: curTheme,
+      candles: list,
+      tfSeconds: curTfSec,
+      spec: curSpec,
+      plotWidth,
+      plotHeight,
+      barSpacing: vp.barSpacing,
+      rightOffset: vp.rightOffset,
+      priceMin,
+      priceMax,
+    });
 
     ctx.restore(); // End plot area clip
 
@@ -491,7 +621,7 @@ export function CustomChartCanvas({
       ctx.fillText(p.toFixed(curSpec.decimals), plotWidth + 8, y);
     }
 
-    // Price Axis Pill Badges (Bid/Ask, Last Close, Crosshair)
+    // Price Axis Pill Badges (Bid/Ask, Last Close)
     const drawPricePill = (price: number, fill: string, textColor = '#FFFFFF') => {
       const y = priceToY(price, priceMin, priceMax, plotHeight);
       if (y < 0 || y > plotHeight) return;
@@ -508,9 +638,6 @@ export function CustomChartCanvas({
       drawPricePill(curQuote.ask, '#2962FF');
     }
     drawPricePill(latestBar.close, latestColor);
-    if (snappedPrice !== null) {
-      drawPricePill(snappedPrice, tagBgColor);
-    }
 
     // Bottom Time Axis Labels
     ctx.fillStyle = axisTextColor;
@@ -522,19 +649,9 @@ export function CustomChartCanvas({
       ctx.fillText(label, mark.x, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
     }
 
-    // Crosshair Time Axis Pill
-    if (snappedX !== null && snappedTime !== null) {
-      const label = formatCrosshairTimeLabel(snappedTime, curTfSec);
-      const pillW = Math.max(76, Math.round(label.length * 6.8 + 14));
-      const pillX = clamp(Math.round(snappedX - pillW / 2), 2, plotWidth - pillW - 2);
-      ctx.fillStyle = tagBgColor;
-      ctx.fillRect(pillX, plotHeight + 2, pillW, TIME_AXIS_HEIGHT - 4);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(label, pillX + pillW / 2, plotHeight + TIME_AXIS_HEIGHT / 2 + 0.5);
-    }
-
     ctx.restore();
-  }, [getCurrentPriceBounds]);
+    drawCrosshairFrame();
+  }, [getCurrentPriceBounds, drawCrosshairFrame]);
 
   const scheduleDraw = useCallback(() => {
     if (rafPendingRef.current !== null) return;
@@ -565,7 +682,22 @@ export function CustomChartCanvas({
 
     scheduleDraw();
     notifyViewportListeners();
-  }, [instrument, timeframe, orderedCandles, quote, theme, showVolume, showBidAsk, magnetEnabled, scheduleDraw, notifyViewportListeners]);
+  }, [
+    instrument,
+    timeframe,
+    orderedCandles,
+    quote,
+    theme,
+    showVolume,
+    showBidAsk,
+    magnetEnabled,
+    drawings,
+    selectedDrawingId,
+    activeTool,
+    drawingsHidden,
+    scheduleDraw,
+    notifyViewportListeners,
+  ]);
 
   // Observe container resize & sync cached rect
   useEffect(() => {
@@ -603,8 +735,23 @@ export function CustomChartCanvas({
       if (viewportNotifyRafRef.current !== null) {
         window.cancelAnimationFrame(viewportNotifyRafRef.current);
       }
+      if (hoverRafRef.current !== null) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
     };
   }, [scheduleDraw, notifyViewportListeners]);
+
+  const scheduleHoverBar = useCallback((bar: HoveredCandleInfo | null) => {
+    pendingHoverBarRef.current = bar;
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const next = pendingHoverBarRef.current;
+      if (next !== undefined) {
+        propsRef.current.onHoverBar(next);
+      }
+    });
+  }, []);
 
   const updateCrosshairByClient = useCallback(
     (clientX: number, clientY: number, active: boolean) => {
@@ -612,12 +759,14 @@ export function CustomChartCanvas({
         return;
       }
       if (!active || !containerRef.current) {
-        crosshairRef.current.active = false;
+        if (crosshairRef.current.active) {
+          crosshairRef.current.active = false;
+          drawCrosshairFrame();
+        }
         if (lastHoverTimeRef.current !== null) {
           lastHoverTimeRef.current = null;
-          propsRef.current.onHoverBar(null);
+          scheduleHoverBar(null);
         }
-        scheduleDraw();
         return;
       }
       const x = clientX - rectRef.current.left;
@@ -634,7 +783,13 @@ export function CustomChartCanvas({
       }
 
       if (x >= 0 && x <= plotWidth && y >= 0 && y <= plotHeight) {
+        const prev = crosshairRef.current;
+        if (prev.active && prev.x === x && prev.y === y) {
+          return;
+        }
         crosshairRef.current = { x, y, active: true };
+        drawCrosshairFrame();
+
         const list = candlesRef.current;
         if (list.length > 0) {
           const logical = xToLogical(
@@ -649,7 +804,7 @@ export function CustomChartCanvas({
             const bar = list[idx];
             if (lastHoverTimeRef.current !== bar.time) {
               lastHoverTimeRef.current = bar.time;
-              propsRef.current.onHoverBar({
+              scheduleHoverBar({
                 open: bar.open,
                 high: bar.high,
                 low: bar.low,
@@ -660,19 +815,21 @@ export function CustomChartCanvas({
             }
           } else if (lastHoverTimeRef.current !== null) {
             lastHoverTimeRef.current = null;
-            propsRef.current.onHoverBar(null);
+            scheduleHoverBar(null);
           }
         }
       } else {
-        crosshairRef.current = { x, y, active: false };
+        if (crosshairRef.current.active) {
+          crosshairRef.current = { x, y, active: false };
+          drawCrosshairFrame();
+        }
         if (lastHoverTimeRef.current !== null) {
           lastHoverTimeRef.current = null;
-          propsRef.current.onHoverBar(null);
+          scheduleHoverBar(null);
         }
       }
-      scheduleDraw();
     },
-    [scheduleDraw]
+    [drawCrosshairFrame, scheduleHoverBar]
   );
 
   const zoomAtClient = useCallback(
@@ -876,17 +1033,36 @@ export function CustomChartCanvas({
     };
   }, [scheduleDraw, notifyViewportListeners, updateCrosshairByClient]);
 
-  // Attach native non-passive wheel listener so e.preventDefault() works without browser warnings
+  // Attach native pointerrawupdate + pointermove + wheel listeners for lowest possible crosshair latency
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       zoomAtClient(e.clientX, e.clientY, e.deltaX, e.deltaY);
     };
+
+    const onPointerHover = (e: PointerEvent) => {
+      updateCrosshairByClient(e.clientX, e.clientY, true);
+    };
+
+    const onPointerLeaveNative = () => {
+      updateCrosshairByClient(0, 0, false);
+    };
+
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [zoomAtClient]);
+    el.addEventListener('pointerrawupdate', onPointerHover as EventListener, { passive: true });
+    el.addEventListener('pointermove', onPointerHover, { passive: true });
+    el.addEventListener('pointerleave', onPointerLeaveNative, { passive: true });
+
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('pointerrawupdate', onPointerHover as EventListener);
+      el.removeEventListener('pointermove', onPointerHover);
+      el.removeEventListener('pointerleave', onPointerLeaveNative);
+    };
+  }, [zoomAtClient, updateCrosshairByClient]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !containerRef.current) return;
@@ -928,6 +1104,7 @@ export function CustomChartCanvas({
       };
       containerRef.current.style.cursor = 'ew-resize';
     } else if (x <= plotWidth && y <= plotHeight) {
+      propsRef.current.onPlotClick?.();
       interactionRef.current = {
         kind: 'pan',
         startX: e.clientX,
@@ -962,24 +1139,18 @@ export function CustomChartCanvas({
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    updateCrosshairByClient(e.clientX, e.clientY, true);
-  };
-
-  const handlePointerLeave = () => {
-    updateCrosshairByClient(0, 0, false);
-  };
-
   return (
     <div
       ref={containerRef}
       onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
-      onPointerMove={handlePointerMove}
-      onPointerLeave={handlePointerLeave}
       className="w-full h-full relative select-none touch-none cursor-crosshair"
     >
       <canvas ref={canvasRef} className="w-full h-full block" />
+      <canvas
+        ref={overlayCanvasRef}
+        className="absolute inset-0 w-full h-full block pointer-events-none"
+      />
     </div>
   );
 }

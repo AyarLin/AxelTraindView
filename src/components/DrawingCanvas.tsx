@@ -128,17 +128,17 @@ export function DrawingCanvas({
     };
   }, [chartApi]);
 
-  // Forward wheel zoom/pan events to the underlying chart canvas when drawing tools capture pointer events
+  // Forward wheel zoom/pan events to the underlying chart canvas when drawing tools or hit-targets capture pointer events
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || !chartApi || activeTool === 'cursor') return;
+    if (!el || !chartApi) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       chartApi.zoomAtClientPos(e.clientX, e.clientY, e.deltaX, e.deltaY);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [chartApi, activeTool]);
+  }, [chartApi]);
 
   // Convert screen (x, y) -> chart (time, price), with optional weak magnet snap to OHLC
   const screenToChart = useCallback(
@@ -387,8 +387,8 @@ export function DrawingCanvas({
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (activeTool === 'cursor') return;
     chartApi?.updateCrosshair(e.clientX, e.clientY, true);
+    if (activeTool === 'cursor') return;
     const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
     if (!coords) return;
     setMouseScreen({ x: coords.x, y: coords.y });
@@ -500,8 +500,7 @@ export function DrawingCanvas({
       {hasSvgContent && (
         <svg className="w-full h-full overflow-hidden">
         {!drawingsHidden &&
-          drawings.map((rawItem) => {
-            const item = { ...rawItem, color: resolveStrokeColor(rawItem.color) };
+          drawings.map((item) => {
             const isSelected = item.id === selectedId && activeTool === 'cursor';
             const pointerClass =
               activeTool === 'cursor' || activeTool === 'eraser'
@@ -519,33 +518,9 @@ export function DrawingCanvas({
                   onMouseDown={(e) => handleItemMouseDown(item, e)}
                   className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-ns-resize'}`}
                 >
-                  <line
-                    x1={0}
-                    y1={s1.y}
-                    x2="100%"
-                    y2={s1.y}
-                    stroke={item.color}
-                    strokeWidth={item.lineWidth}
-                  />
                   <line x1={0} y1={s1.y} x2="100%" y2={s1.y} stroke="transparent" strokeWidth={12} />
-                  <text
-                    x={14}
-                    y={s1.y - 5}
-                    fill={item.color}
-                    fontSize="10"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {item.points[0].price.toFixed(spec.decimals)}
-                  </text>
                   {isSelected && (
-                    <circle
-                      cx={180}
-                      cy={s1.y}
-                      r={5}
-                      fill="#0B0E14"
-                      stroke={item.color}
-                      strokeWidth={2}
-                    />
+                    <circle cx={180} cy={s1.y} r={7} fill="transparent" />
                   )}
                 </g>
               );
@@ -561,7 +536,7 @@ export function DrawingCanvas({
                   <text
                     x={s1.x}
                     y={s1.y}
-                    fill={item.color}
+                    fill="transparent"
                     fontSize="13"
                     fontWeight="600"
                     fontFamily="Plus Jakarta Sans, sans-serif"
@@ -569,14 +544,7 @@ export function DrawingCanvas({
                     {item.text}
                   </text>
                   {isSelected && (
-                    <circle
-                      cx={s1.x - 8}
-                      cy={s1.y - 4}
-                      r={4}
-                      fill="#0B0E14"
-                      stroke={item.color}
-                      strokeWidth={2}
-                    />
+                    <circle cx={s1.x - 8} cy={s1.y - 4} r={6} fill="transparent" />
                   )}
                 </g>
               );
@@ -597,16 +565,10 @@ export function DrawingCanvas({
                   <polyline
                     points={pointsAttr}
                     fill="none"
-                    stroke={item.color}
-                    strokeWidth={item.lineWidth}
+                    stroke="transparent"
+                    strokeWidth={14}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                  />
-                  <polyline
-                    points={pointsAttr}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={12}
                   />
                 </g>
               );
@@ -640,19 +602,9 @@ export function DrawingCanvas({
                     y1={s1.y}
                     x2={endX}
                     y2={endY}
-                    stroke={item.color}
-                    strokeWidth={item.lineWidth}
-                    strokeLinecap="round"
-                  />
-                  {item.type === 'arrow' &&
-                    renderArrowHead(s1.x, s1.y, s2.x, s2.y, item.color, item.lineWidth)}
-                  <line
-                    x1={s1.x}
-                    y1={s1.y}
-                    x2={endX}
-                    y2={endY}
                     stroke="transparent"
                     strokeWidth={14}
+                    strokeLinecap="round"
                   />
                   {isSelected &&
                     [s1, s2].map((pt, idx) => (
@@ -660,10 +612,8 @@ export function DrawingCanvas({
                         key={idx}
                         cx={pt.x}
                         cy={pt.y}
-                        r={5}
-                        fill="#0B0E14"
-                        stroke={item.color}
-                        strokeWidth={2}
+                        r={7}
+                        fill="transparent"
                         onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
                         className="pointer-events-auto cursor-grab"
                       />
@@ -675,8 +625,8 @@ export function DrawingCanvas({
             if (item.type === 'rectangle') {
               const rx = Math.min(s1.x, s2.x);
               const ry = Math.min(s1.y, s2.y);
-              const rw = Math.abs(s2.x - s1.x);
-              const rh = Math.abs(s2.y - s1.y);
+              const rw = Math.max(4, Math.abs(s2.x - s1.x));
+              const rh = Math.max(4, Math.abs(s2.y - s1.y));
               return (
                 <g
                   key={item.id}
@@ -688,10 +638,9 @@ export function DrawingCanvas({
                     y={ry}
                     width={rw}
                     height={rh}
-                    fill={item.color}
-                    fillOpacity={0.14}
-                    stroke={item.color}
-                    strokeWidth={item.lineWidth}
+                    fill="transparent"
+                    stroke="transparent"
+                    strokeWidth={10}
                   />
                   {isSelected &&
                     [s1, s2].map((pt, idx) => (
@@ -699,10 +648,8 @@ export function DrawingCanvas({
                         key={idx}
                         cx={pt.x}
                         cy={pt.y}
-                        r={5}
-                        fill="#0B0E14"
-                        stroke={item.color}
-                        strokeWidth={2}
+                        r={7}
+                        fill="transparent"
                         onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
                         className="pointer-events-auto cursor-nwse-resize"
                       />
@@ -715,7 +662,6 @@ export function DrawingCanvas({
               const x1 = Math.min(s1.x, s2.x);
               const x2 = Math.max(s1.x, s2.x);
               const dy = s2.y - s1.y;
-              const dp = item.points[1].price - item.points[0].price;
               const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 
               return (
@@ -729,35 +675,21 @@ export function DrawingCanvas({
                     y1={s1.y}
                     x2={s2.x}
                     y2={s2.y}
-                    stroke={item.color}
-                    strokeWidth={1}
-                    strokeDasharray="4 4"
-                    strokeOpacity={0.6}
+                    stroke="transparent"
+                    strokeWidth={10}
                   />
                   {levels.map((lvl) => {
                     const ly = s1.y + dy * lvl;
-                    const levelPrice = item.points[0].price + dp * lvl;
                     return (
-                      <g key={lvl}>
-                        <line
-                          x1={x1}
-                          y1={ly}
-                          x2={x2}
-                          y2={ly}
-                          stroke={item.color}
-                          strokeWidth={1}
-                        />
-                        <line x1={x1} y1={ly} x2={x2} y2={ly} stroke="transparent" strokeWidth={8} />
-                        <text
-                          x={x1 + 4}
-                          y={ly - 3}
-                          fill={item.color}
-                          fontSize="10"
-                          fontFamily="JetBrains Mono, monospace"
-                        >
-                          {lvl} ({levelPrice.toFixed(spec.decimals)})
-                        </text>
-                      </g>
+                      <line
+                        key={lvl}
+                        x1={x1}
+                        y1={ly}
+                        x2={x2}
+                        y2={ly}
+                        stroke="transparent"
+                        strokeWidth={10}
+                      />
                     );
                   })}
                   {isSelected &&
@@ -766,10 +698,8 @@ export function DrawingCanvas({
                         key={idx}
                         cx={pt.x}
                         cy={pt.y}
-                        r={5}
-                        fill="#0B0E14"
-                        stroke={item.color}
-                        strokeWidth={2}
+                        r={7}
+                        fill="transparent"
                         onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
                         className="pointer-events-auto cursor-grab"
                       />
@@ -784,14 +714,6 @@ export function DrawingCanvas({
               const leftX = Math.min(s1.x, s2.x);
               const rightX = Math.max(s1.x, s2.x);
               const boxW = Math.max(40, rightX - leftX);
-              const entryP = item.points[0].price;
-              const tpP = item.points[1].price;
-              const slP = item.points[2].price;
-              const reward = Math.abs(tpP - entryP);
-              const risk = Math.abs(entryP - slP);
-              const rr = risk > 0 ? (reward / risk).toFixed(2) : '—';
-              const tpPips = (reward * spec.pipScale).toFixed(1);
-              const slPips = (risk * spec.pipScale).toFixed(1);
 
               return (
                 <g
@@ -799,69 +721,32 @@ export function DrawingCanvas({
                   onMouseDown={(e) => handleItemMouseDown(item, e)}
                   className={`${pointerClass} ${drawingsLocked ? 'cursor-pointer' : 'cursor-move'}`}
                 >
-                  {/* Target Zone */}
                   <rect
                     x={leftX}
                     y={Math.min(s1.y, s2.y)}
                     width={boxW}
-                    height={Math.abs(s2.y - s1.y)}
-                    fill="#089981"
-                    fillOpacity={0.18}
-                    stroke="#089981"
-                    strokeWidth={1}
+                    height={Math.max(4, Math.abs(s2.y - s1.y))}
+                    fill="transparent"
+                    stroke="transparent"
+                    strokeWidth={6}
                   />
-                  {/* Stop Zone */}
                   <rect
                     x={leftX}
                     y={Math.min(s1.y, s3.y)}
                     width={boxW}
-                    height={Math.abs(s3.y - s1.y)}
-                    fill="#F23645"
-                    fillOpacity={0.18}
-                    stroke="#F23645"
-                    strokeWidth={1}
+                    height={Math.max(4, Math.abs(s3.y - s1.y))}
+                    fill="transparent"
+                    stroke="transparent"
+                    strokeWidth={6}
                   />
-                  {/* Entry line */}
-                  <line
-                    x1={leftX}
-                    y1={s1.y}
-                    x2={leftX + boxW}
-                    y2={s1.y}
-                    stroke="#94A3B8"
-                    strokeWidth={1.25}
-                  />
-                  {/* R:R Label */}
-                  <rect
-                    x={leftX + 6}
-                    y={s1.y - 10}
-                    width={118}
-                    height={19}
-                    rx={3}
-                    fill="#111620"
-                    fillOpacity={0.92}
-                    stroke="#2B3548"
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={leftX + 12}
-                    y={s1.y + 3}
-                    fill="#E6ECF5"
-                    fontSize="10"
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {item.type === 'long' ? 'L' : 'S'} R:R {rr} ({tpPips}/{slPips}p)
-                  </text>
-
                   {isSelected &&
                     [s1, s2, s3].map((pt, idx) => (
                       <circle
                         key={idx}
                         cx={pt.x}
                         cy={pt.y}
-                        r={5}
-                        fill="#0B0E14"
-                        stroke={idx === 1 ? '#089981' : idx === 2 ? '#F23645' : '#E6ECF5'}
-                        strokeWidth={2}
+                        r={7}
+                        fill="transparent"
                         onMouseDown={(e) => handleAnchorMouseDown(item.id, idx, e)}
                         className="pointer-events-auto cursor-grab"
                       />
@@ -877,6 +762,7 @@ export function DrawingCanvas({
         {draftPoints.length === 1 && mouseScreen && (() => {
           const p1 = chartToScreen(draftPoints[0]);
           if (!p1) return null;
+          const draftColor = resolveStrokeColor(color);
 
           if (activeTool === 'trendline' || activeTool === 'arrow' || activeTool === 'ray') {
             let endX = mouseScreen.x;
@@ -897,12 +783,12 @@ export function DrawingCanvas({
                   y1={p1.y}
                   x2={endX}
                   y2={endY}
-                  stroke={color}
+                  stroke={draftColor}
                   strokeWidth={lineWidth}
                   strokeDasharray="4 4"
                 />
                 {activeTool === 'arrow' &&
-                  renderArrowHead(p1.x, p1.y, mouseScreen.x, mouseScreen.y, color, lineWidth)}
+                  renderArrowHead(p1.x, p1.y, mouseScreen.x, mouseScreen.y, draftColor, lineWidth)}
               </>
             );
           }
@@ -914,9 +800,9 @@ export function DrawingCanvas({
                 y={Math.min(p1.y, mouseScreen.y)}
                 width={Math.abs(mouseScreen.x - p1.x)}
                 height={Math.abs(mouseScreen.y - p1.y)}
-                fill={color}
+                fill={draftColor}
                 fillOpacity={0.14}
-                stroke={color}
+                stroke={draftColor}
                 strokeWidth={lineWidth}
                 strokeDasharray="4 4"
               />
@@ -936,7 +822,7 @@ export function DrawingCanvas({
                     y1={p1.y + dy * lvl}
                     x2={x2}
                     y2={p1.y + dy * lvl}
-                    stroke={color}
+                    stroke={draftColor}
                     strokeWidth={1}
                     strokeDasharray="3 3"
                   />
@@ -958,7 +844,7 @@ export function DrawingCanvas({
             <polyline
               points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
               fill="none"
-              stroke={color}
+              stroke={resolveStrokeColor(color)}
               strokeWidth={lineWidth}
               strokeLinecap="round"
               strokeLinejoin="round"
