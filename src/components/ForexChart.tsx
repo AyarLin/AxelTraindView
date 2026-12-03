@@ -1,11 +1,16 @@
 import { AlertCircle, KeyRound, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   CustomChartCanvas,
   type ChartCoordinateApi,
   type HoveredCandleInfo,
 } from '../chart/CustomChartCanvas';
-import type { DrawingItem, DrawingPoint, DrawingToolType } from '../types/drawings';
+import {
+  isDrawingVisibleOnTimeframe,
+  type DrawingItem,
+  type DrawingPoint,
+  type DrawingToolType,
+} from '../types/drawings';
 import { DEFAULT_CHART_SETTINGS, type ChartSettings, type ChartTimezone } from '../types/settings';
 import {
   INSTRUMENTS,
@@ -17,6 +22,12 @@ import {
   type TimeframeId,
 } from '../types/forex';
 import {
+  loadFavoriteTools,
+  loadInstrumentDrawings,
+  saveFavoriteTools,
+  saveInstrumentDrawings,
+} from '../utils/drawingUtils';
+import {
   formatPrice,
   formatSignedPct,
   formatSignedPriceDiff,
@@ -25,8 +36,11 @@ import {
   formatVolume,
 } from '../utils/formatters';
 import { DrawingCanvas } from './DrawingCanvas';
+import { DrawingSettingsModal } from './DrawingSettingsModal';
 import { DrawingToolbar } from './DrawingToolbar';
 import { FavoritesToolbar } from './FavoritesToolbar';
+import { ObjectTreePanel } from './ObjectTreePanel';
+import { SelectedDrawingBar } from './SelectedDrawingBar';
 
 export interface ForexChartHandle {
   resetZoom: () => void;
@@ -172,98 +186,263 @@ export function ForexChart({
     setChartApi(instance);
   }, []);
 
-  const storageKey = `vantagefx:drawings:${instrument}:${timeframe}`;
-  const [drawings, setDrawings] = useState<DrawingItem[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw) return JSON.parse(raw);
-    } catch {
-      // Ignore storage error
-    }
-    return [];
-  });
+  const [drawings, setDrawings] = useState<DrawingItem[]>(() => loadInstrumentDrawings(instrument));
+  const drawingsRef = useRef<DrawingItem[]>(drawings);
+  drawingsRef.current = drawings;
+
+  const undoStackRef = useRef<DrawingItem[][]>([]);
+  const redoStackRef = useRef<DrawingItem[][]>([]);
+  const [, setHistoryVersion] = useState(0);
+
   const [activeTool, setActiveTool] = useState<DrawingToolType>('cursor');
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [editingDrawingId, setEditingDrawingId] = useState<string | null>(null);
   const [drawingColor, setDrawingColor] = useState<string>('#E6ECF5');
   const [drawingWidth, setDrawingWidth] = useState<number>(2);
   const [stayInDrawingMode, setStayInDrawingMode] = useState<boolean>(false);
   const [drawingsLocked, setDrawingsLocked] = useState<boolean>(false);
   const [drawingsHidden, setDrawingsHidden] = useState<boolean>(false);
   const [favoritesBarVisible, setFavoritesBarVisible] = useState<boolean>(true);
+  const [objectTreeOpen, setObjectTreeOpen] = useState<boolean>(false);
+  const [favoriteTools, setFavoriteTools] = useState<DrawingToolType[]>(() => loadFavoriteTools());
+
   const hoverListenerRef = useRef<((bar: HoveredCandleInfo | null) => void) | null>(null);
   const handleHoverBar = useCallback((bar: HoveredCandleInfo | null) => {
     hoverListenerRef.current?.(bar);
   }, []);
 
   const spec = INSTRUMENTS[instrument];
+  const tfSeconds = useMemo(
+    () => TIMEFRAMES.find((t) => t.id === timeframe)?.seconds ?? 3600,
+    [timeframe]
+  );
 
+  // Switch drawings only when instrument changes (synced across all timeframes!)
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw) {
-        setDrawings(JSON.parse(raw));
-      } else {
-        setDrawings([]);
-      }
-    } catch {
-      setDrawings([]);
-    }
+    const loaded = loadInstrumentDrawings(instrument);
+    setDrawings(loaded);
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistoryVersion((v) => v + 1);
     setSelectedDrawingId(null);
+    setEditingDrawingId(null);
     setActiveTool('cursor');
-  }, [storageKey]);
+  }, [instrument]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(drawings));
-    } catch {
-      // Ignore storage error
-    }
-  }, [drawings, storageKey]);
+    saveInstrumentDrawings(instrument, drawings);
+  }, [drawings, instrument]);
 
-  const handleAddDrawing = (item: DrawingItem) => {
-    setDrawings((prev) => [...prev, item]);
-    setSelectedDrawingId(item.id);
-    if (!stayInDrawingMode && activeTool !== 'brush') {
-      setActiveTool('cursor');
-    }
-  };
+  useEffect(() => {
+    saveFavoriteTools(favoriteTools);
+  }, [favoriteTools]);
 
-  const handleUpdateDrawing = useCallback((id: string, points: DrawingPoint[]) => {
-    setDrawings((prev) => prev.map((d) => (d.id === id ? { ...d, points } : d)));
-  }, []);
-
-  const handleDeleteDrawing = (id: string) => {
-    setDrawings((prev) => prev.filter((d) => d.id !== id));
-    if (selectedDrawingId === id) {
+  // Clear selection if selected drawing is hidden on newly switched timeframe
+  useEffect(() => {
+    if (!selectedDrawingId) return;
+    const item = drawings.find((d) => d.id === selectedDrawingId);
+    if (!item || !isDrawingVisibleOnTimeframe(item, timeframe)) {
       setSelectedDrawingId(null);
     }
-  };
+  }, [timeframe, drawings, selectedDrawingId]);
+
+  const visibleDrawings = useMemo(
+    () => drawings.filter((d) => isDrawingVisibleOnTimeframe(d, timeframe)),
+    [drawings, timeframe]
+  );
+
+  const selectedItem = useMemo(
+    () => drawings.find((d) => d.id === selectedDrawingId) ?? null,
+    [drawings, selectedDrawingId]
+  );
+
+  const editingItem = useMemo(
+    () => drawings.find((d) => d.id === editingDrawingId) ?? null,
+    [drawings, editingDrawingId]
+  );
+
+  const commitDrawings = useCallback((updater: (prev: DrawingItem[]) => DrawingItem[]) => {
+    const prev = drawingsRef.current;
+    const next = updater(prev);
+    if (next === prev) return;
+    undoStackRef.current = [...undoStackRef.current.slice(-49), prev];
+    redoStackRef.current = [];
+    setDrawings(next);
+    setHistoryVersion((v) => v + 1);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (undoStackRef.current.length === 0) return;
+    const prev = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, drawingsRef.current];
+    setDrawings(prev);
+    setSelectedDrawingId((cur) => (cur && prev.some((d) => d.id === cur) ? cur : null));
+    setHistoryVersion((v) => v + 1);
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    if (redoStackRef.current.length === 0) return;
+    const next = redoStackRef.current[redoStackRef.current.length - 1];
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, drawingsRef.current];
+    setDrawings(next);
+    setSelectedDrawingId((cur) => (cur && next.some((d) => d.id === cur) ? cur : null));
+    setHistoryVersion((v) => v + 1);
+  }, []);
+
+  const handleAddDrawing = useCallback(
+    (item: DrawingItem) => {
+      commitDrawings((prev) => [...prev, item]);
+      setSelectedDrawingId(item.id);
+      if (!stayInDrawingMode && activeTool !== 'brush') {
+        setActiveTool('cursor');
+      }
+    },
+    [commitDrawings, stayInDrawingMode, activeTool]
+  );
+
+  const handleCommitClonedDrawing = useCallback(
+    (item: DrawingItem) => {
+      commitDrawings((prev) => [...prev, item]);
+      setSelectedDrawingId(item.id);
+    },
+    [commitDrawings]
+  );
+
+  const handleUpdateDrawingPoints = useCallback(
+    (id: string, points: DrawingPoint[]) => {
+      commitDrawings((prev) => prev.map((d) => (d.id === id ? { ...d, points } : d)));
+    },
+    [commitDrawings]
+  );
+
+  const handleUpdateDrawingPatch = useCallback(
+    (id: string, patch: Partial<DrawingItem>) => {
+      commitDrawings((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+    },
+    [commitDrawings]
+  );
+
+  const handleCloneDrawing = useCallback(
+    (id: string) => {
+      const source = drawingsRef.current.find((d) => d.id === id);
+      if (!source) return;
+      const dtOffset = tfSeconds * 4;
+      const dpOffset = spec.minMove * 25;
+      const cloned: DrawingItem = {
+        ...source,
+        id: `drawing_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        locked: false,
+        name: source.name ? `${source.name} (copy)` : undefined,
+        points: source.points.map((p) => ({
+          time: p.time + dtOffset,
+          price: source.type === 'vertical' ? p.price : p.price - dpOffset,
+        })),
+      };
+      commitDrawings((prev) => [...prev, cloned]);
+      setSelectedDrawingId(cloned.id);
+    },
+    [commitDrawings, spec.minMove, tfSeconds]
+  );
+
+  const handleDeleteDrawing = useCallback(
+    (id: string) => {
+      const target = drawingsRef.current.find((d) => d.id === id);
+      if (target?.locked) return;
+      commitDrawings((prev) => prev.filter((d) => d.id !== id));
+      setSelectedDrawingId((cur) => (cur === id ? null : cur));
+      setEditingDrawingId((cur) => (cur === id ? null : cur));
+    },
+    [commitDrawings]
+  );
 
   const handleChangeColor = (nextColor: string) => {
     setDrawingColor(nextColor);
     if (selectedDrawingId) {
-      setDrawings((prev) =>
-        prev.map((d) => (d.id === selectedDrawingId ? { ...d, color: nextColor } : d))
-      );
+      handleUpdateDrawingPatch(selectedDrawingId, { color: nextColor });
     }
   };
 
   const handleChangeLineWidth = (nextWidth: number) => {
     setDrawingWidth(nextWidth);
     if (selectedDrawingId) {
-      setDrawings((prev) =>
-        prev.map((d) => (d.id === selectedDrawingId ? { ...d, lineWidth: nextWidth } : d))
-      );
+      handleUpdateDrawingPatch(selectedDrawingId, { lineWidth: nextWidth });
     }
   };
 
-  const handleRemoveSelectedOrAll = () => {
+  const handleRemoveSelectedOrAll = useCallback(() => {
     if (selectedDrawingId) {
       handleDeleteDrawing(selectedDrawingId);
     } else {
-      setDrawings([]);
+      commitDrawings((prev) => prev.filter((d) => d.locked));
     }
-  };
+  }, [selectedDrawingId, handleDeleteDrawing, commitDrawings]);
+
+  const handleToggleFavoriteTool = useCallback((tool: DrawingToolType) => {
+    setFavoriteTools((prev) =>
+      prev.includes(tool) ? prev.filter((t) => t !== tool) : [...prev, tool]
+    );
+  }, []);
+
+  // Global Ctrl+Z / Ctrl+Y / Ctrl+D and Alt+T/H/J/V/C shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (key === 't') {
+          e.preventDefault();
+          setActiveTool('trendline');
+          return;
+        }
+        if (key === 'h') {
+          e.preventDefault();
+          setActiveTool('horizontal');
+          return;
+        }
+        if (key === 'j') {
+          e.preventDefault();
+          setActiveTool('horizontal_ray');
+          return;
+        }
+        if (key === 'v') {
+          e.preventDefault();
+          setActiveTool('vertical');
+          return;
+        }
+        if (key === 'c') {
+          e.preventDefault();
+          setActiveTool('crossline');
+          return;
+        }
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      } else if (key === 'd' && selectedDrawingId) {
+        e.preventDefault();
+        handleCloneDrawing(selectedDrawingId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, handleCloneDrawing, selectedDrawingId]);
 
   const handleResetZoom = useCallback(() => {
     chartApiRef.current?.resetZoom();
@@ -317,6 +496,8 @@ export function ForexChart({
       <DrawingToolbar
         activeTool={activeTool}
         onSelectTool={setActiveTool}
+        favoriteTools={favoriteTools}
+        onToggleFavoriteTool={handleToggleFavoriteTool}
         magnetEnabled={magnetEnabled}
         onToggleMagnet={onToggleMagnet}
         stayInDrawingMode={stayInDrawingMode}
@@ -327,10 +508,34 @@ export function ForexChart({
         onToggleDrawingsHidden={() => setDrawingsHidden((v) => !v)}
         favoritesBarVisible={favoritesBarVisible}
         onToggleFavoritesBar={() => setFavoritesBarVisible((v) => !v)}
+        objectTreeOpen={objectTreeOpen}
+        onToggleObjectTree={() => setObjectTreeOpen((v) => !v)}
+        canUndo={undoStackRef.current.length > 0}
+        canRedo={redoStackRef.current.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onZoomReset={handleResetZoom}
         onRemoveSelectedOrAll={handleRemoveSelectedOrAll}
         hasSelection={selectedDrawingId !== null}
         drawingCount={drawings.length}
+      />
+
+      {/* Object Tree / Layers Panel */}
+      <ObjectTreePanel
+        open={objectTreeOpen}
+        onClose={() => setObjectTreeOpen(false)}
+        drawings={drawings}
+        selectedId={selectedDrawingId}
+        spec={spec}
+        onSelect={(id) => {
+          setActiveTool('cursor');
+          setSelectedDrawingId(id);
+        }}
+        onUpdate={handleUpdateDrawingPatch}
+        onClone={handleCloneDrawing}
+        onDelete={handleDeleteDrawing}
+        onOpenSettings={(id) => setEditingDrawingId(id)}
+        onClearAll={() => commitDrawings((prev) => prev.filter((d) => d.locked))}
       />
 
       {/* Right Column: Mobile TF Bar + Custom Canvas Chart + Bottom Range Bar */}
@@ -359,7 +564,15 @@ export function ForexChart({
         </div>
 
         {/* Main Chart Viewport */}
-        <div className="relative flex-1 min-h-0 w-full">
+        <div
+          className="relative flex-1 min-h-0 w-full"
+          onContextMenu={(e) => {
+            if (activeTool !== 'cursor') {
+              e.preventDefault();
+              setActiveTool('cursor');
+            }
+          }}
+        >
           {/* Floating OHLCV Legend */}
           <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 pr-24">
             {settings.showLegendTitle && (
@@ -418,7 +631,7 @@ export function ForexChart({
             )}
           </div>
 
-          {/* 100% Custom HTML5 Canvas Chart Engine */}
+          {/* Lightweight Charts Canvas Engine */}
           <CustomChartCanvas
             ref={setChartRef}
             instrument={instrument}
@@ -430,14 +643,16 @@ export function ForexChart({
             showBidAsk={showBidAsk}
             magnetEnabled={magnetEnabled}
             settings={settings}
-            drawings={drawings}
+            drawings={visibleDrawings}
             selectedDrawingId={selectedDrawingId}
             activeTool={activeTool}
             drawingsHidden={drawingsHidden}
             drawingsLocked={drawingsLocked}
             onPlotClick={handlePlotClick}
             onSelectDrawing={setSelectedDrawingId}
-            onUpdateDrawing={handleUpdateDrawing}
+            onUpdateDrawing={handleUpdateDrawingPoints}
+            onCommitClonedDrawing={handleCommitClonedDrawing}
+            onDoubleClickDrawing={(id) => setEditingDrawingId(id)}
             onHoverBar={handleHoverBar}
             onNeedMoreHistory={onLoadMoreHistory}
           />
@@ -446,6 +661,8 @@ export function ForexChart({
           <FavoritesToolbar
             visible={favoritesBarVisible}
             activeTool={activeTool}
+            favoriteTools={favoriteTools}
+            onToggleFavoriteTool={handleToggleFavoriteTool}
             onSelectTool={setActiveTool}
             color={drawingColor}
             onChangeColor={handleChangeColor}
@@ -454,6 +671,17 @@ export function ForexChart({
             hasSelection={selectedDrawingId !== null}
             onDeleteSelected={() => selectedDrawingId && handleDeleteDrawing(selectedDrawingId)}
           />
+
+          {/* Selected Drawing Contextual Floating Toolbar */}
+          {activeTool === 'cursor' && (
+            <SelectedDrawingBar
+              item={selectedItem}
+              onUpdate={handleUpdateDrawingPatch}
+              onOpenSettings={(id) => setEditingDrawingId(id)}
+              onClone={handleCloneDrawing}
+              onDelete={handleDeleteDrawing}
+            />
+          )}
 
           {/* Interactive Drawing Creation Overlay synced directly with CustomChartCanvas */}
           <DrawingCanvas
@@ -615,6 +843,16 @@ export function ForexChart({
           <UtcClockBadge timezone={settings.timezone} />
         </div>
       </div>
+
+      {/* Per-Object Drawing Properties Modal */}
+      <DrawingSettingsModal
+        item={editingItem}
+        spec={spec}
+        onUpdate={handleUpdateDrawingPatch}
+        onClone={handleCloneDrawing}
+        onDelete={handleDeleteDrawing}
+        onClose={() => setEditingDrawingId(null)}
+      />
     </div>
   );
 }

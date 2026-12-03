@@ -1,28 +1,168 @@
+import type { TimeframeId } from './forex';
+
 export type DrawingToolType =
   | 'cursor'
   | 'trendline'
-  | 'arrow'
   | 'ray'
+  | 'info_line'
+  | 'extended'
+  | 'trend_angle'
   | 'horizontal'
+  | 'horizontal_ray'
+  | 'vertical'
+  | 'crossline'
+  | 'arrow'
   | 'rectangle'
   | 'fib'
   | 'long'
   | 'short'
+  | 'path'
   | 'brush'
   | 'text'
+  | 'callout'
   | 'measure'
   | 'eraser';
+
+export type DrawableType = Exclude<DrawingToolType, 'cursor' | 'eraser' | 'measure'>;
+
+export type DrawingLineStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface DrawingPoint {
   time: number;
   price: number;
 }
 
+export interface FibLevelConfig {
+  level: number;
+  enabled: boolean;
+  color?: string;
+}
+
+export const DEFAULT_FIB_LEVELS: FibLevelConfig[] = [
+  { level: 0, enabled: true },
+  { level: 0.236, enabled: true },
+  { level: 0.382, enabled: true },
+  { level: 0.5, enabled: true },
+  { level: 0.618, enabled: true },
+  { level: 0.705, enabled: false },
+  { level: 0.786, enabled: true },
+  { level: 1, enabled: true },
+  { level: 1.272, enabled: false },
+  { level: 1.618, enabled: false },
+  { level: -0.27, enabled: false },
+];
+
+export interface PositionCalcConfig {
+  accountBalance: number;
+  riskMode: 'percent' | 'amount';
+  riskPercent: number;
+  riskAmount: number;
+}
+
+export const DEFAULT_POSITION_CALC: PositionCalcConfig = {
+  accountBalance: 10000,
+  riskMode: 'percent',
+  riskPercent: 1,
+  riskAmount: 100,
+};
+
 export interface DrawingItem {
   id: string;
-  type: Exclude<DrawingToolType, 'cursor' | 'eraser' | 'measure'>;
+  type: DrawableType;
   points: DrawingPoint[];
   color: string;
   lineWidth: number;
   text?: string;
+
+  // Organization & Multi-timeframe visibility
+  name?: string;
+  locked?: boolean;
+  hidden?: boolean;
+  visibleTimeframes?: TimeframeId[]; // undefined or empty = visible on all timeframes
+
+  // Visual styling
+  lineStyle?: DrawingLineStyle;
+  opacity?: number; // 0.1 - 1.0
+  extendLeft?: boolean;
+  extendRight?: boolean;
+
+  // Rectangle options
+  showMidline?: boolean;
+  fillOpacity?: number; // 0 - 0.6
+
+  // Fibonacci options
+  fibLevels?: FibLevelConfig[];
+  fibShowBg?: boolean;
+
+  // Text & Callout options
+  fontSize?: number;
+  showBackground?: boolean;
+
+  // Long/Short Position risk calculator
+  positionCalc?: PositionCalcConfig;
+}
+
+export const DRAWING_TOOL_LABELS: Record<DrawableType, string> = {
+  trendline: 'Trendline',
+  ray: 'Ray',
+  info_line: 'Info line',
+  extended: 'Extended line',
+  trend_angle: 'Trend angle',
+  horizontal: 'Horizontal line',
+  horizontal_ray: 'Horizontal ray',
+  vertical: 'Vertical line',
+  crossline: 'Crossline',
+  arrow: 'Arrow',
+  rectangle: 'Rectangle',
+  fib: 'Fib Retracement',
+  long: 'Long Position',
+  short: 'Short Position',
+  path: 'Path',
+  brush: 'Brush',
+  text: 'Text Note',
+  callout: 'Callout',
+};
+
+export const FAVORITABLE_TOOLS: { id: DrawingToolType; label: string }[] = [
+  { id: 'trendline', label: 'Trendline' },
+  { id: 'ray', label: 'Ray' },
+  { id: 'info_line', label: 'Info line' },
+  { id: 'extended', label: 'Extended line' },
+  { id: 'trend_angle', label: 'Trend angle' },
+  { id: 'horizontal', label: 'Horizontal line' },
+  { id: 'horizontal_ray', label: 'Horizontal ray' },
+  { id: 'vertical', label: 'Vertical line' },
+  { id: 'crossline', label: 'Crossline' },
+  { id: 'arrow', label: 'Arrow' },
+  { id: 'fib', label: 'Fib Retracement' },
+  { id: 'rectangle', label: 'Rectangle' },
+  { id: 'long', label: 'Long Position' },
+  { id: 'short', label: 'Short Position' },
+  { id: 'path', label: 'Path' },
+  { id: 'brush', label: 'Brush' },
+  { id: 'text', label: 'Text' },
+  { id: 'callout', label: 'Callout' },
+  { id: 'measure', label: 'Measure' },
+  { id: 'eraser', label: 'Eraser' },
+];
+
+export const DEFAULT_FAVORITE_TOOLS: DrawingToolType[] = [
+  'long',
+  'short',
+  'eraser',
+  'trendline',
+  'arrow',
+  'rectangle',
+  'fib',
+];
+
+export function isDrawingVisibleOnTimeframe(
+  item: DrawingItem,
+  timeframe: TimeframeId
+): boolean {
+  if (item.hidden) return false;
+  if (!item.visibleTimeframes || item.visibleTimeframes.length === 0) {
+    return true;
+  }
+  return item.visibleTimeframes.includes(timeframe);
 }

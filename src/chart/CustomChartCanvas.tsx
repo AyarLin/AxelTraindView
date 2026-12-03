@@ -49,6 +49,7 @@ import {
   timeToLogical,
 } from './chartMath';
 import { hitTestAnchorHandles, hitTestDrawings } from './drawingHitTest';
+import { snapScreenPointToAngle } from '../utils/drawingUtils';
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
@@ -142,6 +143,8 @@ interface CustomChartCanvasProps {
   onPlotClick?: () => void;
   onSelectDrawing?: (id: string | null) => void;
   onUpdateDrawing?: (id: string, points: DrawingPoint[]) => void;
+  onCommitClonedDrawing?: (item: DrawingItem) => void;
+  onDoubleClickDrawing?: (id: string) => void;
   onHoverBar: (bar: HoveredCandleInfo | null) => void;
   onNeedMoreHistory?: () => void;
 }
@@ -150,6 +153,7 @@ type DrawingDragMode =
   | {
       kind: 'handle';
       id: string;
+      type: DrawingItem['type'];
       pointIndex: number;
       origPoints: DrawingPoint[];
       currentPoints: DrawingPoint[];
@@ -160,6 +164,7 @@ type DrawingDragMode =
       startPoint: DrawingPoint;
       origPoints: DrawingPoint[];
       currentPoints: DrawingPoint[];
+      cloneTemplate?: DrawingItem;
     };
 
 const EMPTY_DRAWINGS: DrawingItem[] = [];
@@ -183,6 +188,8 @@ export function CustomChartCanvas({
   onPlotClick,
   onSelectDrawing,
   onUpdateDrawing,
+  onCommitClonedDrawing,
+  onDoubleClickDrawing,
   onHoverBar,
   onNeedMoreHistory,
 }: CustomChartCanvasProps) {
@@ -192,6 +199,7 @@ export function CustomChartCanvas({
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const primitiveRef = useRef<DrawingsPrimitive | null>(null);
+  const hoveredIdRef = useRef<string | null>(null);
   const bidLineRef = useRef<IPriceLine | null>(null);
   const askLineRef = useRef<IPriceLine | null>(null);
 
@@ -242,6 +250,8 @@ export function CustomChartCanvas({
     onPlotClick,
     onSelectDrawing,
     onUpdateDrawing,
+    onCommitClonedDrawing,
+    onDoubleClickDrawing,
     onHoverBar,
     onNeedMoreHistory,
   });
@@ -263,6 +273,8 @@ export function CustomChartCanvas({
     onPlotClick,
     onSelectDrawing,
     onUpdateDrawing,
+    onCommitClonedDrawing,
+    onDoubleClickDrawing,
     onHoverBar,
     onNeedMoreHistory,
   };
@@ -290,6 +302,11 @@ export function CustomChartCanvas({
     if (!el || lastCursorRef.current === cursor) return;
     lastCursorRef.current = cursor;
     el.style.cursor = cursor;
+    if (cursor === 'crosshair') {
+      delete el.dataset.drawingCursor;
+    } else {
+      el.dataset.drawingCursor = cursor;
+    }
   }, []);
 
   const notifyViewportListeners = useCallback(() => {
@@ -520,7 +537,9 @@ export function CustomChartCanvas({
     const primitive = new DrawingsPrimitive({
       drawings: init.drawings,
       overridePoints: null,
+      extraDrawing: null,
       selectedId: init.selectedDrawingId,
+      hoveredId: null,
       activeToolIsCursor: init.activeTool === 'cursor',
       drawingsHidden: init.drawingsHidden,
       theme: init.theme,
@@ -774,9 +793,14 @@ export function CustomChartCanvas({
 
   // Sync DrawingsPrimitive state + 1s countdown ticker
   useEffect(() => {
+    const canHover = activeTool === 'cursor' && !drawingsHidden;
+    if (!canHover) {
+      hoveredIdRef.current = null;
+    }
     primitiveRef.current?.setState({
       drawings,
       selectedId: selectedDrawingId,
+      hoveredId: canHover ? hoveredIdRef.current : null,
       activeToolIsCursor: activeTool === 'cursor',
       drawingsHidden,
       theme,
@@ -1155,6 +1179,7 @@ export function CustomChartCanvas({
         const hitCtx = {
           drawings: propsRef.current.drawings,
           selectedId: propsRef.current.selectedDrawingId,
+          hoveredId: hoveredIdRef.current,
           drawingsHidden: propsRef.current.drawingsHidden,
           drawingsLocked: propsRef.current.drawingsLocked,
           candles: candlesRef.current,
@@ -1171,17 +1196,33 @@ export function CustomChartCanvas({
         const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
         if (anchorHit) {
           const item = propsRef.current.drawings.find((d) => d.id === anchorHit.id);
-          if (item) {
+          if (item && !item.locked) {
             e.stopPropagation();
-            drawingDragRef.current = {
-              kind: 'handle',
-              id: item.id,
-              pointIndex: anchorHit.pointIndex,
-              origPoints: item.points,
-              currentPoints: item.points,
-            };
+            propsRef.current.onSelectDrawing?.(item.id);
+            const startPoint = plotXYToChartPoint(x, y, false);
+            if (
+              (item.type === 'text' || item.type === 'horizontal' || item.type === 'vertical') &&
+              startPoint
+            ) {
+              drawingDragRef.current = {
+                kind: 'move',
+                id: item.id,
+                startPoint,
+                origPoints: item.points,
+                currentPoints: item.points,
+              };
+            } else {
+              drawingDragRef.current = {
+                kind: 'handle',
+                id: item.id,
+                type: item.type,
+                pointIndex: anchorHit.pointIndex,
+                origPoints: item.points,
+                currentPoints: item.points,
+              };
+            }
             chart.applyOptions({ handleScroll: false });
-            setCursor('grabbing');
+            setCursor('default');
             return;
           }
         }
@@ -1190,16 +1231,34 @@ export function CustomChartCanvas({
         if (itemHit) {
           e.stopPropagation();
           propsRef.current.onSelectDrawing?.(itemHit.item.id);
-          if (!propsRef.current.drawingsLocked) {
+          if (!propsRef.current.drawingsLocked && !itemHit.item.locked) {
             const startPoint = plotXYToChartPoint(x, y, false);
             if (startPoint) {
-              drawingDragRef.current = {
-                kind: 'move',
-                id: itemHit.item.id,
-                startPoint,
-                origPoints: itemHit.item.points,
-                currentPoints: itemHit.item.points,
-              };
+              const wantsClone = e.altKey || e.ctrlKey || e.metaKey;
+              if (wantsClone) {
+                const clonedItem: DrawingItem = {
+                  ...itemHit.item,
+                  id: `drawing_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  points: itemHit.item.points.map((p) => ({ ...p })),
+                };
+                drawingDragRef.current = {
+                  kind: 'move',
+                  id: clonedItem.id,
+                  startPoint,
+                  origPoints: itemHit.item.points,
+                  currentPoints: clonedItem.points,
+                  cloneTemplate: clonedItem,
+                };
+                primitiveRef.current?.setState({ extraDrawing: clonedItem });
+              } else {
+                drawingDragRef.current = {
+                  kind: 'move',
+                  id: itemHit.item.id,
+                  startPoint,
+                  origPoints: itemHit.item.points,
+                  currentPoints: itemHit.item.points,
+                };
+              }
               chart.applyOptions({ handleScroll: false });
               setCursor('grabbing');
             }
@@ -1212,16 +1271,78 @@ export function CustomChartCanvas({
       propsRef.current.onPlotClick?.();
     };
 
+    const onDoubleClickCapture = (e: MouseEvent) => {
+      if (propsRef.current.activeTool !== 'cursor') return;
+      if (propsRef.current.drawingsHidden || propsRef.current.drawings.length === 0) return;
+
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const pane = getPlotSize();
+      if (x < 0 || x > pane.width || y < 0 || y > pane.height) return;
+
+      const hit = hitTestDrawings(x, y, {
+        drawings: propsRef.current.drawings,
+        selectedId: propsRef.current.selectedDrawingId,
+        drawingsHidden: propsRef.current.drawingsHidden,
+        drawingsLocked: propsRef.current.drawingsLocked,
+        candles: candlesRef.current,
+        tfSeconds: propsRef.current.tfSeconds,
+        plotWidth: pane.width,
+        plotHeight: pane.height,
+        barSpacing: 7,
+        rightOffset: 10,
+        priceMin: 0,
+        priceMax: 1,
+        projectPoint,
+      });
+
+      if (hit) {
+        e.stopPropagation();
+        propsRef.current.onSelectDrawing?.(hit.item.id);
+        propsRef.current.onDoubleClickDrawing?.(hit.item.id);
+      }
+    };
+
+    const updateHoveredId = (nextId: string | null) => {
+      if (hoveredIdRef.current !== nextId) {
+        hoveredIdRef.current = nextId;
+        primitiveRef.current?.setState({ hoveredId: nextId });
+      }
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       const drag = drawingDragRef.current;
       if (drag) {
         const rect = el.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
+        let x = e.clientX - rect.left;
+        let y = e.clientY - rect.top;
+
+        if (
+          drag.kind === 'handle' &&
+          e.shiftKey &&
+          (drag.type === 'trendline' ||
+            drag.type === 'arrow' ||
+            drag.type === 'ray' ||
+            drag.type === 'info_line' ||
+            drag.type === 'trend_angle' ||
+            drag.type === 'extended' ||
+            drag.type === 'path') &&
+          drag.origPoints.length >= 2
+        ) {
+          const refIdx = drag.pointIndex > 0 ? drag.pointIndex - 1 : 1;
+          const refScreen = projectPoint(drag.origPoints[refIdx]);
+          if (refScreen) {
+            const snapped = snapScreenPointToAngle(refScreen.x, refScreen.y, x, y);
+            x = snapped.x;
+            y = snapped.y;
+          }
+        }
+
         const pt = plotXYToChartPoint(
           x,
           y,
-          drag.kind === 'handle' && propsRef.current.magnetEnabled
+          drag.kind === 'handle' && !e.shiftKey && propsRef.current.magnetEnabled
         );
         if (!pt) return;
 
@@ -1238,9 +1359,15 @@ export function CustomChartCanvas({
           }));
         }
 
-        primitiveRef.current?.setState({
-          overridePoints: { id: drag.id, points: drag.currentPoints },
-        });
+        if (drag.kind === 'move' && drag.cloneTemplate) {
+          primitiveRef.current?.setState({
+            extraDrawing: { ...drag.cloneTemplate, points: drag.currentPoints },
+          });
+        } else {
+          primitiveRef.current?.setState({
+            overridePoints: { id: drag.id, points: drag.currentPoints },
+          });
+        }
         return;
       }
 
@@ -1249,6 +1376,13 @@ export function CustomChartCanvas({
         propsRef.current.drawingsHidden ||
         propsRef.current.drawings.length === 0
       ) {
+        updateHoveredId(null);
+        setCursor('crosshair');
+        return;
+      }
+
+      if (e.target instanceof Node && !el.contains(e.target)) {
+        updateHoveredId(null);
         setCursor('crosshair');
         return;
       }
@@ -1258,6 +1392,7 @@ export function CustomChartCanvas({
       const y = e.clientY - rect.top;
       const pane = getPlotSize();
       if (x < 0 || x > pane.width || y < 0 || y > pane.height) {
+        updateHoveredId(null);
         setCursor('crosshair');
         return;
       }
@@ -1265,6 +1400,7 @@ export function CustomChartCanvas({
       const hitCtx = {
         drawings: propsRef.current.drawings,
         selectedId: propsRef.current.selectedDrawingId,
+        hoveredId: hoveredIdRef.current,
         drawingsHidden: propsRef.current.drawingsHidden,
         drawingsLocked: propsRef.current.drawingsLocked,
         candles: candlesRef.current,
@@ -1278,20 +1414,38 @@ export function CustomChartCanvas({
         projectPoint,
       };
       const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
-      if (anchorHit) {
-        setCursor(anchorHit.cursor);
-      } else {
-        const itemHit = hitTestDrawings(x, y, hitCtx);
-        setCursor(itemHit ? itemHit.cursor : 'crosshair');
+      const itemHit = anchorHit ? null : hitTestDrawings(x, y, hitCtx);
+      const nextHoveredId = anchorHit ? anchorHit.id : itemHit ? itemHit.item.id : null;
+      updateHoveredId(nextHoveredId);
+      setCursor(anchorHit ? anchorHit.cursor : itemHit ? itemHit.cursor : 'crosshair');
+    };
+
+    const onPointerLeave = () => {
+      if (!drawingDragRef.current) {
+        updateHoveredId(null);
+        setCursor('crosshair');
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
       const drag = drawingDragRef.current;
       if (!drag) return;
       drawingDragRef.current = null;
-      primitiveRef.current?.setState({ overridePoints: null });
-      propsRef.current.onUpdateDrawing?.(drag.id, drag.currentPoints);
+      primitiveRef.current?.setState({ overridePoints: null, extraDrawing: null });
+      const committedDrawings =
+        drag.kind === 'move' && drag.cloneTemplate
+          ? [...propsRef.current.drawings, { ...drag.cloneTemplate, points: drag.currentPoints }]
+          : propsRef.current.drawings.map((d) =>
+              d.id === drag.id ? { ...d, points: drag.currentPoints } : d
+            );
+      if (drag.kind === 'move' && drag.cloneTemplate) {
+        propsRef.current.onCommitClonedDrawing?.({
+          ...drag.cloneTemplate,
+          points: drag.currentPoints,
+        });
+      } else {
+        propsRef.current.onUpdateDrawing?.(drag.id, drag.currentPoints);
+      }
       chartRef.current?.applyOptions({
         handleScroll: {
           mouseWheel: true,
@@ -1300,16 +1454,54 @@ export function CustomChartCanvas({
           vertTouchDrag: true,
         },
       });
-      setCursor('crosshair');
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const pane = getPlotSize();
+      if (
+        propsRef.current.activeTool === 'cursor' &&
+        !propsRef.current.drawingsHidden &&
+        x >= 0 &&
+        x <= pane.width &&
+        y >= 0 &&
+        y <= pane.height
+      ) {
+        const hitCtx = {
+          drawings: committedDrawings,
+          selectedId: drag.id,
+          hoveredId: hoveredIdRef.current,
+          drawingsHidden: propsRef.current.drawingsHidden,
+          drawingsLocked: propsRef.current.drawingsLocked,
+          candles: candlesRef.current,
+          tfSeconds: propsRef.current.tfSeconds,
+          plotWidth: pane.width,
+          plotHeight: pane.height,
+          barSpacing: 7,
+          rightOffset: 10,
+          priceMin: 0,
+          priceMax: 1,
+          projectPoint,
+        };
+        const anchorHit = hitTestAnchorHandles(x, y, hitCtx);
+        const itemHit = anchorHit ? null : hitTestDrawings(x, y, hitCtx);
+        updateHoveredId(anchorHit ? anchorHit.id : itemHit ? itemHit.item.id : null);
+        setCursor(anchorHit ? anchorHit.cursor : itemHit ? itemHit.cursor : 'crosshair');
+      } else {
+        setCursor('crosshair');
+      }
     };
 
     el.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
+    el.addEventListener('dblclick', onDoubleClickCapture, { capture: true });
+    el.addEventListener('pointerleave', onPointerLeave);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
 
     return () => {
       el.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
+      el.removeEventListener('dblclick', onDoubleClickCapture, { capture: true });
+      el.removeEventListener('pointerleave', onPointerLeave);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);

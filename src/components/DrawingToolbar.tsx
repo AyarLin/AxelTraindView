@@ -6,15 +6,19 @@ import {
   Eye,
   EyeOff,
   Heart,
+  Layers,
   Lock,
-  Minus,
+  MessageSquare,
   PenTool,
+  Redo2,
   Ruler,
   SlidersHorizontal,
+  Spline,
   Square,
+  Star,
   Trash2,
-  TrendingUp,
   Type,
+  Undo2,
   Unlock,
   ZoomIn,
 } from 'lucide-react';
@@ -24,6 +28,8 @@ import type { DrawingToolType } from '../types/drawings';
 interface DrawingToolbarProps {
   activeTool: DrawingToolType;
   onSelectTool: (tool: DrawingToolType) => void;
+  favoriteTools: DrawingToolType[];
+  onToggleFavoriteTool: (tool: DrawingToolType) => void;
   magnetEnabled: boolean;
   onToggleMagnet: () => void;
   stayInDrawingMode: boolean;
@@ -34,19 +40,146 @@ interface DrawingToolbarProps {
   onToggleDrawingsHidden: () => void;
   favoritesBarVisible: boolean;
   onToggleFavoritesBar: () => void;
+  objectTreeOpen: boolean;
+  onToggleObjectTree: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onZoomReset: () => void;
   onRemoveSelectedOrAll: () => void;
   hasSelection: boolean;
   drawingCount: number;
 }
 
-type GroupMenu = 'lines' | 'positions' | null;
+type GroupMenu = 'lines' | 'shapes' | 'annotations' | 'positions' | null;
 
-const LINE_TOOLS: { id: DrawingToolType; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'trendline', label: 'Trend Line', icon: TrendingUp },
+interface ToolOption {
+  id: DrawingToolType;
+  label: string;
+  shortcut?: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+function TrendlineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
+      <circle cx="5" cy="19" r="2" />
+      <circle cx="19" cy="5" r="2" />
+    </svg>
+  );
+}
+
+function RaySvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="6.5" y1="17.5" x2="10.5" y2="13.5" />
+      <line x1="13.5" y1="10.5" x2="20" y2="4" />
+      <circle cx="5" cy="19" r="2" />
+      <circle cx="12" cy="12" r="2" />
+    </svg>
+  );
+}
+
+function InfoLineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
+      <circle cx="5" cy="19" r="2" />
+      <circle cx="19" cy="5" r="2" />
+      <rect x="12" y="14" width="8" height="5.5" rx="1.5" />
+    </svg>
+  );
+}
+
+function ExtendedLineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="3.5" y1="20.5" x2="7.5" y2="16.5" />
+      <line x1="10.5" y1="13.5" x2="13.5" y2="10.5" />
+      <line x1="16.5" y1="7.5" x2="20.5" y2="3.5" />
+      <circle cx="9" cy="15" r="2" />
+      <circle cx="15" cy="9" r="2" />
+    </svg>
+  );
+}
+
+function TrendAngleSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
+      <line x1="7" y1="19" x2="20.5" y2="19" />
+      <path d="M 11.5 19 A 6.5 6.5 0 0 0 9.6 14.4" />
+      <circle cx="5" cy="19" r="2" />
+      <circle cx="19" cy="5" r="2" />
+    </svg>
+  );
+}
+
+function HorizontalLineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="3" y1="12" x2="10" y2="12" />
+      <line x1="14" y1="12" x2="21" y2="12" />
+      <circle cx="12" cy="12" r="2" />
+    </svg>
+  );
+}
+
+function HorizontalRaySvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="7" y1="12" x2="21" y2="12" />
+      <circle cx="5" cy="12" r="2" />
+    </svg>
+  );
+}
+
+function VerticalLineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="12" y1="3" x2="12" y2="10" />
+      <line x1="12" y1="14" x2="12" y2="21" />
+      <circle cx="12" cy="12" r="2" />
+    </svg>
+  );
+}
+
+function CrosslineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="3" y1="12" x2="10" y2="12" />
+      <line x1="14" y1="12" x2="21" y2="12" />
+      <line x1="12" y1="3" x2="12" y2="10" />
+      <line x1="12" y1="14" x2="12" y2="21" />
+      <circle cx="12" cy="12" r="2" />
+    </svg>
+  );
+}
+
+const LINE_TOOLS: ToolOption[] = [
+  { id: 'trendline', label: 'Trendline', shortcut: 'Alt + T', icon: TrendlineSvg },
+  { id: 'ray', label: 'Ray', icon: RaySvg },
+  { id: 'info_line', label: 'Info line', icon: InfoLineSvg },
+  { id: 'extended', label: 'Extended line', icon: ExtendedLineSvg },
+  { id: 'trend_angle', label: 'Trend angle', icon: TrendAngleSvg },
+  { id: 'horizontal', label: 'Horizontal line', shortcut: 'Alt + H', icon: HorizontalLineSvg },
+  { id: 'horizontal_ray', label: 'Horizontal ray', shortcut: 'Alt + J', icon: HorizontalRaySvg },
+  { id: 'vertical', label: 'Vertical line', shortcut: 'Alt + V', icon: VerticalLineSvg },
+  { id: 'crossline', label: 'Crossline', shortcut: 'Alt + C', icon: CrosslineSvg },
+];
+
+const SHAPE_TOOLS: ToolOption[] = [
+  { id: 'rectangle', label: 'Rectangle / Zone', icon: Square },
   { id: 'arrow', label: 'Arrow', icon: ArrowUpRight },
-  { id: 'ray', label: 'Ray', icon: ArrowUpRight },
-  { id: 'horizontal', label: 'Horizontal Line', icon: Minus },
+  { id: 'path', label: 'Path (Multi-point)', icon: Spline },
+  { id: 'brush', label: 'Brush', icon: Brush },
+];
+
+const ANNOTATION_TOOLS: ToolOption[] = [
+  { id: 'text', label: 'Text Note', icon: Type },
+  { id: 'callout', label: 'Callout', icon: MessageSquare },
 ];
 
 const POSITION_TOOLS: { id: DrawingToolType; label: string }[] = [
@@ -57,6 +190,8 @@ const POSITION_TOOLS: { id: DrawingToolType; label: string }[] = [
 export function DrawingToolbar({
   activeTool,
   onSelectTool,
+  favoriteTools,
+  onToggleFavoriteTool,
   magnetEnabled,
   onToggleMagnet,
   stayInDrawingMode,
@@ -67,19 +202,51 @@ export function DrawingToolbar({
   onToggleDrawingsHidden,
   favoritesBarVisible,
   onToggleFavoritesBar,
+  objectTreeOpen,
+  onToggleObjectTree,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onZoomReset,
   onRemoveSelectedOrAll,
   hasSelection,
   drawingCount,
 }: DrawingToolbarProps) {
   const [openMenu, setOpenMenu] = useState<GroupMenu>(null);
-  const [lastLineTool, setLastLineTool] = useState<DrawingToolType>('arrow');
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [lastLineTool, setLastLineTool] = useState<DrawingToolType>('trendline');
+  const [lastShapeTool, setLastShapeTool] = useState<DrawingToolType>('rectangle');
+  const [lastAnnotationTool, setLastAnnotationTool] = useState<DrawingToolType>('text');
   const [lastPosTool, setLastPosTool] = useState<DrawingToolType>('long');
   const railRef = useRef<HTMLDivElement | null>(null);
+
+  const toggleMenu = (menu: Exclude<GroupMenu, null>, anchorEl: HTMLElement | null) => {
+    setOpenMenu((current) => {
+      if (current === menu) {
+        setMenuPos(null);
+        return null;
+      }
+      const rect = anchorEl?.getBoundingClientRect() ?? railRef.current?.getBoundingClientRect();
+      if (rect) {
+        const estimatedHeight = menu === 'lines' ? 360 : 180;
+        const maxTop = Math.max(8, window.innerHeight - estimatedHeight - 12);
+        setMenuPos({
+          top: Math.max(8, Math.min(rect.top, maxTop)),
+          left: (railRef.current?.getBoundingClientRect().right ?? rect.right) + 6,
+        });
+      }
+      return menu;
+    });
+  };
 
   useEffect(() => {
     if (LINE_TOOLS.some((t) => t.id === activeTool)) {
       setLastLineTool(activeTool);
+    } else if (SHAPE_TOOLS.some((t) => t.id === activeTool)) {
+      setLastShapeTool(activeTool);
+    } else if (ANNOTATION_TOOLS.some((t) => t.id === activeTool)) {
+      setLastAnnotationTool(activeTool);
     } else if (activeTool === 'long' || activeTool === 'short') {
       setLastPosTool(activeTool);
     }
@@ -91,11 +258,18 @@ export function DrawingToolbar({
         setOpenMenu(null);
       }
     };
+    const handleResize = () => setOpenMenu(null);
     window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('resize', handleResize);
+    };
   }, []);
 
   const isLineActive = LINE_TOOLS.some((t) => t.id === activeTool);
+  const isShapeActive = SHAPE_TOOLS.some((t) => t.id === activeTool);
+  const isAnnotationActive = ANNOTATION_TOOLS.some((t) => t.id === activeTool);
   const isPosActive = activeTool === 'long' || activeTool === 'short';
 
   const btnBase =
@@ -105,224 +279,269 @@ export function DrawingToolbar({
   const btnActive =
     'bg-[#2962FF]/15 text-[#2962FF] dark:bg-[#2962FF]/20 dark:text-[#6694FF]';
 
+  const activeLineOption = LINE_TOOLS.find((t) => t.id === lastLineTool) ?? LINE_TOOLS[0];
+  const ActiveLineIcon = activeLineOption.icon;
+
+  const activeShapeOption = SHAPE_TOOLS.find((t) => t.id === lastShapeTool) ?? SHAPE_TOOLS[0];
+  const ActiveShapeIcon = activeShapeOption.icon;
+
+  const activeAnnotOption =
+    ANNOTATION_TOOLS.find((t) => t.id === lastAnnotationTool) ?? ANNOTATION_TOOLS[0];
+  const ActiveAnnotIcon = activeAnnotOption.icon;
+
+  const renderGroupDropdown = (
+    items: ToolOption[],
+    widthClass = 'w-52',
+    sectionHeader?: string
+  ) => {
+    if (!menuPos) return null;
+    return (
+      <div
+        style={{ top: menuPos.top, left: menuPos.left }}
+        className={`fixed z-50 ${widthClass} py-1.5 bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#2A2E39] rounded-md shadow-2xl`}
+      >
+        {sectionHeader && (
+          <div className="px-3 pt-1 pb-1.5 text-[10px] font-medium tracking-wider uppercase text-slate-400 dark:text-[#787B86] select-none">
+            {sectionHeader}
+          </div>
+        )}
+        {items.map((t) => {
+          const Icon = t.icon;
+          const active = activeTool === t.id;
+          const isFav = favoriteTools.includes(t.id);
+          return (
+            <div
+              key={t.id}
+              className={`group flex items-center justify-between px-3 py-1.5 text-[13px] transition-colors ${
+                active
+                  ? 'bg-[#2962FF]/15 text-[#2962FF] dark:text-[#E6ECF5] font-medium'
+                  : 'text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#2A2E39]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTool(t.id);
+                  setOpenMenu(null);
+                }}
+                className="flex-1 flex items-center gap-3 text-left cursor-pointer min-w-0"
+              >
+                <Icon className="w-[18px] h-[18px] shrink-0 text-slate-500 dark:text-[#B2B5BE]" />
+                <span className="truncate">{t.label}</span>
+              </button>
+              <div className="flex items-center gap-2.5 shrink-0 ml-2">
+                {t.shortcut && (
+                  <span className="text-[11px] text-slate-400 dark:text-[#787B86] font-normal tabular-nums">
+                    {t.shortcut}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavoriteTool(t.id);
+                  }}
+                  title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                  aria-label={isFav ? `Unstar ${t.label}` : `Star ${t.label}`}
+                  className={`p-0.5 rounded cursor-pointer transition-opacity ${
+                    isFav
+                      ? 'opacity-100 text-amber-400 dark:text-white'
+                      : 'opacity-0 group-hover:opacity-100 text-slate-300 dark:text-[#787B86] hover:text-amber-400 dark:hover:text-white'
+                  }`}
+                >
+                  <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-amber-400 dark:fill-white' : ''}`} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <aside
       ref={railRef}
       aria-label="Drawing tools"
-      className="w-11 shrink-0 flex flex-col items-center justify-between py-2 bg-white dark:bg-[#0B0E14] border-r border-slate-200 dark:border-[#1E2634] select-none z-30"
+      className="relative w-12 shrink-0 flex flex-col bg-white dark:bg-[#0B0E14] border-r border-slate-200 dark:border-[#1E2634] select-none z-30"
     >
-      <div className="flex flex-col items-center gap-1 w-full">
-        {/* 1. Crosshair / Cursor */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectTool('cursor');
-            setOpenMenu(null);
-          }}
-          title="Crosshair / Select (Esc)"
-          aria-label="Crosshair"
-          className={`${btnBase} ${activeTool === 'cursor' ? btnActive : btnInactive}`}
-        >
-          <Crosshair className="w-[18px] h-[18px]" strokeWidth={1.6} />
-        </button>
-
-        {/* 2. Trendline / Arrow / Ray / Horizontal */}
-        <div className="relative flex items-center justify-center">
+      <div
+        onScroll={() => setOpenMenu(null)}
+        className="flex-1 w-full min-h-0 flex flex-col items-center justify-between py-2 overflow-y-auto overflow-x-hidden no-scrollbar"
+      >
+        <div className="flex flex-col items-center gap-1 w-full">
+          {/* 1. Crosshair / Cursor */}
           <button
             type="button"
             onClick={() => {
-              onSelectTool(lastLineTool);
+              onSelectTool('cursor');
               setOpenMenu(null);
             }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setOpenMenu((m) => (m === 'lines' ? null : 'lines'));
-            }}
-            title="Trend Line / Arrow / Horizontal"
-            aria-label="Line drawing tools"
-            className={`${btnBase} ${isLineActive ? btnActive : btnInactive}`}
+            title="Crosshair / Select (Esc)"
+            aria-label="Crosshair"
+            className={`${btnBase} ${activeTool === 'cursor' ? btnActive : btnInactive}`}
           >
-            {lastLineTool === 'arrow' ? (
-              <ArrowUpRight className="w-[18px] h-[18px]" strokeWidth={1.6} />
-            ) : lastLineTool === 'horizontal' ? (
-              <Minus className="w-[18px] h-[18px]" strokeWidth={1.6} />
-            ) : (
-              <TrendingUp className="w-[18px] h-[18px]" strokeWidth={1.6} />
-            )}
-            <span
-              role="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpenMenu((m) => (m === 'lines' ? null : 'lines'));
-              }}
-              aria-label="More line tools"
-              className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            >
-              <ChevronRight className="w-2.5 h-2.5 rotate-45" />
-            </span>
+            <Crosshair className="w-[18px] h-[18px]" strokeWidth={1.6} />
           </button>
 
-          {openMenu === 'lines' && (
-            <div className="absolute left-11 top-0 z-40 w-44 py-1 bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] rounded-md shadow-xl">
-              {LINE_TOOLS.map((t) => {
-                const Icon = t.icon;
-                const active = activeTool === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectTool(t.id);
-                      setOpenMenu(null);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left cursor-pointer ${
-                      active
-                        ? 'bg-[#2962FF]/15 text-[#2962FF] dark:text-[#6694FF] font-medium'
-                        : 'text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#1A2232]'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+          {/* 2. Lines Group (Default: Trendline) */}
+          <div className="relative flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool(lastLineTool);
+                setOpenMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                toggleMenu('lines', e.currentTarget);
+              }}
+              title={`${activeLineOption.label} (Click corner arrow for more)`}
+              aria-label="Line drawing tools"
+              className={`${btnBase} ${isLineActive ? btnActive : btnInactive}`}
+            >
+              <ActiveLineIcon className="w-[18px] h-[18px]" />
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMenu('lines', e.currentTarget.parentElement);
+                }}
+                aria-label="More line tools"
+                className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              >
+                <ChevronRight className="w-2.5 h-2.5 rotate-45" />
+              </span>
+            </button>
+          </div>
 
-        {/* 3. Fibonacci Retracement */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectTool('fib');
-            setOpenMenu(null);
-          }}
-          title="Fib Retracement"
-          aria-label="Fib Retracement"
-          className={`${btnBase} ${activeTool === 'fib' ? btnActive : btnInactive}`}
-        >
-          <SlidersHorizontal className="w-[18px] h-[18px]" strokeWidth={1.6} />
-        </button>
-
-        {/* 4. Rectangle / Supply & Demand Zone */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectTool('rectangle');
-            setOpenMenu(null);
-          }}
-          title="Rectangle / Zone"
-          aria-label="Rectangle"
-          className={`${btnBase} ${activeTool === 'rectangle' ? btnActive : btnInactive}`}
-        >
-          <Square className="w-[17px] h-[17px]" strokeWidth={1.6} />
-        </button>
-
-        {/* 5. Long / Short Position (R:R) */}
-        <div className="relative flex items-center justify-center">
+          {/* 3. Fibonacci Retracement */}
           <button
             type="button"
             onClick={() => {
-              onSelectTool(lastPosTool);
+              onSelectTool('fib');
               setOpenMenu(null);
             }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setOpenMenu((m) => (m === 'positions' ? null : 'positions'));
-            }}
-            title="Long / Short Position"
-            aria-label="Long or Short position tool"
-            className={`${btnBase} ${isPosActive ? btnActive : btnInactive}`}
+            title="Fib Retracement"
+            aria-label="Fib Retracement"
+            className={`${btnBase} ${activeTool === 'fib' ? btnActive : btnInactive}`}
           >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="4" y1="6" x2="20" y2="6" />
-              <line x1="4" y1="12" x2="20" y2="12" />
-              <line x1="4" y1="18" x2="20" y2="18" />
-              <circle cx="8" cy="6" r="1.5" fill="currentColor" />
-              <circle cx="16" cy="18" r="1.5" fill="currentColor" />
-            </svg>
-            <span
-              role="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpenMenu((m) => (m === 'positions' ? null : 'positions'));
-              }}
-              aria-label="More position tools"
-              className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            >
-              <ChevronRight className="w-2.5 h-2.5 rotate-45" />
-            </span>
+            <SlidersHorizontal className="w-[18px] h-[18px]" strokeWidth={1.6} />
           </button>
 
-          {openMenu === 'positions' && (
-            <div className="absolute left-11 top-0 z-40 w-40 py-1 bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] rounded-md shadow-xl">
-              {POSITION_TOOLS.map((t) => {
-                const active = activeTool === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectTool(t.id);
-                      setOpenMenu(null);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left cursor-pointer ${
-                      active
-                        ? 'bg-[#2962FF]/15 text-[#2962FF] dark:text-[#6694FF] font-medium'
-                        : 'text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#1A2232]'
-                    }`}
-                  >
-                    <span className="font-mono font-bold text-[11px]">
-                      {t.id === 'long' ? 'L' : 'S'}
-                    </span>
-                    <span>{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+          {/* 4. Shapes & Paths Group (Rectangle, Arrow, Path, Brush) */}
+          <div className="relative flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool(lastShapeTool);
+                setOpenMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                toggleMenu('shapes', e.currentTarget);
+              }}
+              title={`${activeShapeOption.label} (Rectangle / Arrow / Path / Brush)`}
+              aria-label="Shape and path tools"
+              className={`${btnBase} ${isShapeActive ? btnActive : btnInactive}`}
+            >
+              <ActiveShapeIcon className="w-[17px] h-[17px]" />
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMenu('shapes', e.currentTarget.parentElement);
+                }}
+                aria-label="More shape tools"
+                className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              >
+                <ChevronRight className="w-2.5 h-2.5 rotate-45" />
+              </span>
+            </button>
+          </div>
 
-        {/* 6. Brush / Freehand */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectTool('brush');
-            setOpenMenu(null);
-          }}
-          title="Brush"
-          aria-label="Brush"
-          className={`${btnBase} ${activeTool === 'brush' ? btnActive : btnInactive}`}
-        >
-          <Brush className="w-[17px] h-[17px]" strokeWidth={1.6} />
-        </button>
+          {/* 5. Long / Short Position (R:R & Lot Calc) */}
+          <div className="relative flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool(lastPosTool);
+                setOpenMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                toggleMenu('positions', e.currentTarget);
+              }}
+              title="Long / Short Position (R:R)"
+              aria-label="Long or Short position tool"
+              className={`${btnBase} ${isPosActive ? btnActive : btnInactive}`}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <line x1="4" y1="6" x2="20" y2="6" />
+                <line x1="4" y1="12" x2="20" y2="12" />
+                <line x1="4" y1="18" x2="20" y2="18" />
+                <circle cx="8" cy="6" r="1.5" fill="currentColor" />
+                <circle cx="16" cy="18" r="1.5" fill="currentColor" />
+              </svg>
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMenu('positions', e.currentTarget.parentElement);
+                }}
+                aria-label="More position tools"
+                className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              >
+                <ChevronRight className="w-2.5 h-2.5 rotate-45" />
+              </span>
+            </button>
+          </div>
 
-        {/* 7. Text Note */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectTool('text');
-            setOpenMenu(null);
-          }}
-          title="Text Annotation"
-          aria-label="Text"
-          className={`${btnBase} ${activeTool === 'text' ? btnActive : btnInactive}`}
-        >
-          <Type className="w-[18px] h-[18px]" strokeWidth={1.6} />
-        </button>
+          {/* 6. Annotations Group (Text Note, Callout) */}
+          <div className="relative flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool(lastAnnotationTool);
+                setOpenMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                toggleMenu('annotations', e.currentTarget);
+              }}
+              title={`${activeAnnotOption.label} (Text / Callout)`}
+              aria-label="Annotation tools"
+              className={`${btnBase} ${isAnnotationActive ? btnActive : btnInactive}`}
+            >
+              <ActiveAnnotIcon className="w-[17px] h-[17px]" />
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMenu('annotations', e.currentTarget.parentElement);
+                }}
+                aria-label="More annotation tools"
+                className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              >
+                <ChevronRight className="w-2.5 h-2.5 rotate-45" />
+              </span>
+            </button>
+          </div>
 
-        {/* 8. Toggle Favorites Quick Bar */}
+        {/* 7. Toggle Favorites Quick Bar */}
         <button
           type="button"
           onClick={onToggleFavoritesBar}
@@ -336,7 +555,7 @@ export function DrawingToolbar({
 
         <div className="w-5 h-px bg-slate-200 dark:bg-[#1E2634] my-1" />
 
-        {/* 9. Measure / Ruler */}
+        {/* 8. Measure / Ruler */}
         <button
           type="button"
           onClick={() => {
@@ -350,7 +569,7 @@ export function DrawingToolbar({
           <Ruler className="w-[18px] h-[18px]" strokeWidth={1.6} />
         </button>
 
-        {/* 10. Reset Zoom */}
+        {/* 9. Reset Zoom */}
         <button
           type="button"
           onClick={onZoomReset}
@@ -363,7 +582,7 @@ export function DrawingToolbar({
 
         <div className="w-5 h-px bg-slate-200 dark:bg-[#1E2634] my-1" />
 
-        {/* 11. Magnet Mode */}
+        {/* 10. Magnet Mode */}
         <button
           type="button"
           onClick={onToggleMagnet}
@@ -388,7 +607,7 @@ export function DrawingToolbar({
           </svg>
         </button>
 
-        {/* 12. Stay in Drawing Mode */}
+        {/* 11. Stay in Drawing Mode */}
         <button
           type="button"
           onClick={onToggleStayInDrawingMode}
@@ -400,7 +619,7 @@ export function DrawingToolbar({
           <PenTool className="w-[17px] h-[17px]" strokeWidth={1.6} />
         </button>
 
-        {/* 13. Lock All Drawings */}
+        {/* 12. Lock All Drawings */}
         <button
           type="button"
           onClick={onToggleDrawingsLocked}
@@ -416,7 +635,7 @@ export function DrawingToolbar({
           )}
         </button>
 
-        {/* 14. Hide All Drawings */}
+        {/* 13. Hide All Drawings */}
         <button
           type="button"
           onClick={onToggleDrawingsHidden}
@@ -431,10 +650,50 @@ export function DrawingToolbar({
             <Eye className="w-[17px] h-[17px]" strokeWidth={1.6} />
           )}
         </button>
+
+        {/* 14. Undo / Redo */}
+        <div className="w-5 h-px bg-slate-200 dark:bg-[#1E2634] my-1" />
+
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          title="Undo Drawing (Ctrl+Z)"
+          aria-label="Undo"
+          className={`${btnBase} ${
+            canUndo ? btnInactive : 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+          }`}
+        >
+          <Undo2 className="w-[16px] h-[16px]" strokeWidth={1.6} />
+        </button>
+
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={!canRedo}
+          title="Redo Drawing (Ctrl+Y)"
+          aria-label="Redo"
+          className={`${btnBase} ${
+            canRedo ? btnInactive : 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+          }`}
+        >
+          <Redo2 className="w-[16px] h-[16px]" strokeWidth={1.6} />
+        </button>
       </div>
 
-      {/* 15. Bottom Trash */}
+      {/* Bottom: Object Tree & Trash */}
       <div className="flex flex-col items-center gap-1 pt-2 border-t border-slate-200 dark:border-[#1E2634] w-full">
+        <button
+          type="button"
+          onClick={onToggleObjectTree}
+          title="Object Tree / Layers"
+          aria-label="Object Tree"
+          aria-pressed={objectTreeOpen}
+          className={`${btnBase} ${objectTreeOpen ? btnActive : btnInactive}`}
+        >
+          <Layers className="w-[17px] h-[17px]" strokeWidth={1.6} />
+        </button>
+
         <button
           type="button"
           onClick={onRemoveSelectedOrAll}
@@ -454,6 +713,65 @@ export function DrawingToolbar({
           <Trash2 className="w-[17px] h-[17px]" strokeWidth={1.6} />
         </button>
       </div>
+      </div>
+
+      {/* Floating Group Dropdowns (rendered outside overflow-y-auto so they open over the Chart area) */}
+      {openMenu === 'lines' && renderGroupDropdown(LINE_TOOLS, 'w-[260px]', 'LINES')}
+      {openMenu === 'shapes' && renderGroupDropdown(SHAPE_TOOLS, 'w-52', 'SHAPES')}
+      {openMenu === 'annotations' && renderGroupDropdown(ANNOTATION_TOOLS, 'w-44', 'TEXT')}
+      {openMenu === 'positions' && menuPos && (
+        <div
+          style={{ top: menuPos.top, left: menuPos.left }}
+          className="fixed z-50 w-48 py-1.5 bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#2A2E39] rounded-md shadow-2xl"
+        >
+          <div className="px-3 pt-1 pb-1.5 text-[10px] font-medium tracking-wider uppercase text-slate-400 dark:text-[#787B86] select-none">
+            PREDICTION & RISK
+          </div>
+          {POSITION_TOOLS.map((t) => {
+            const active = activeTool === t.id;
+            const isFav = favoriteTools.includes(t.id);
+            return (
+              <div
+                key={t.id}
+                className={`group flex items-center justify-between px-3 py-1.5 text-[13px] transition-colors ${
+                  active
+                    ? 'bg-[#2962FF]/15 text-[#2962FF] dark:text-[#E6ECF5] font-medium'
+                    : 'text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#2A2E39]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectTool(t.id);
+                    setOpenMenu(null);
+                  }}
+                  className="flex-1 flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <span className="font-mono font-bold text-[12px] w-[18px] text-center">
+                    {t.id === 'long' ? 'L' : 'S'}
+                  </span>
+                  <span>{t.label}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavoriteTool(t.id);
+                  }}
+                  title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                  className={`p-0.5 rounded cursor-pointer transition-opacity ${
+                    isFav
+                      ? 'opacity-100 text-amber-400 dark:text-white'
+                      : 'opacity-0 group-hover:opacity-100 text-slate-300 dark:text-[#787B86] hover:text-amber-400 dark:hover:text-white'
+                  }`}
+                >
+                  <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-amber-400 dark:fill-white' : ''}`} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </aside>
   );
 }

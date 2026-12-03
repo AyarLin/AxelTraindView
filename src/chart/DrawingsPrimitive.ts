@@ -19,7 +19,9 @@ import { drawDrawingsOnCanvas } from './drawingsRenderer';
 export interface DrawingsPrimitiveState {
   drawings: DrawingItem[];
   overridePoints: { id: string; points: DrawingPoint[] } | null;
+  extraDrawing: DrawingItem | null;
   selectedId: string | null;
+  hoveredId: string | null;
   activeToolIsCursor: boolean;
   drawingsHidden: boolean;
   theme: 'dark' | 'light';
@@ -117,7 +119,11 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
       }
 
       // 2. Committed Drawings (frame-locked inside Lightweight Charts render pass)
-      if (!state.drawingsHidden && state.drawings.length > 0) {
+      const renderList = state.extraDrawing
+        ? [...state.drawings, state.extraDrawing]
+        : state.drawings;
+
+      if (!state.drawingsHidden && renderList.length > 0) {
         const projectPoint = (time: number, price: number): { x: number; y: number } | null => {
           const logical = timeToLogical(state.candles, time, state.tfSeconds);
           if (logical === null) return null;
@@ -129,9 +135,10 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
 
         drawDrawingsOnCanvas({
           ctx,
-          drawings: state.drawings,
+          drawings: renderList,
           overridePoints: state.overridePoints,
-          selectedId: state.selectedId,
+          selectedId: state.extraDrawing ? state.extraDrawing.id : state.selectedId,
+          hoveredId: state.hoveredId,
           activeToolIsCursor: state.activeToolIsCursor,
           drawingsHidden: state.drawingsHidden,
           theme: state.theme,

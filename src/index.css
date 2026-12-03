@@ -38,3 +38,29 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.4);
 }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+[data-drawing-cursor='pointer'],
+[data-drawing-cursor='pointer'] * {
+  cursor: pointer !important;
+}
+
+[data-drawing-cursor='default'],
+[data-drawing-cursor='default'] * {
+  cursor: default !important;
+}
+
+[data-drawing-cursor='grabbing'],
+[data-drawing-cursor='grabbing'] * {
+  cursor: grabbing !important;
+}
+
+

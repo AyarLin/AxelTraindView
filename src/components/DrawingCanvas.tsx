@@ -6,7 +6,14 @@ import {
   findNearestCandleIndex,
 } from '../chart/chartMath';
 import type { DrawingItem, DrawingPoint, DrawingToolType } from '../types/drawings';
-import { INSTRUMENTS, TIMEFRAMES, type CandleBar, type InstrumentId, type TimeframeId } from '../types/forex';
+import {
+  INSTRUMENTS,
+  TIMEFRAMES,
+  type CandleBar,
+  type InstrumentId,
+  type TimeframeId,
+} from '../types/forex';
+import { snapScreenPointToAngle } from '../utils/drawingUtils';
 
 interface DrawingCanvasProps {
   chartApi: ChartCoordinateApi | null;
@@ -25,6 +32,17 @@ interface DrawingCanvasProps {
   magnetEnabled: boolean;
   drawingsLocked: boolean;
 }
+
+const ANGLE_SNAP_TOOLS = new Set<DrawingToolType>([
+  'trendline',
+  'arrow',
+  'ray',
+  'info_line',
+  'trend_angle',
+  'extended',
+  'path',
+  'measure',
+]);
 
 export function DrawingCanvas({
   chartApi,
@@ -48,12 +66,25 @@ export function DrawingCanvas({
   const [mouseScreen, setMouseScreen] = useState<{ x: number; y: number } | null>(null);
   const [mouseChart, setMouseChart] = useState<DrawingPoint | null>(null);
   const [brushPoints, setBrushPoints] = useState<DrawingPoint[] | null>(null);
-  const [measureBox, setMeasureBox] = useState<{ p1: DrawingPoint; p2: DrawingPoint; locked: boolean } | null>(null);
-  const [textPrompt, setTextPrompt] = useState<{ x: number; y: number; point: DrawingPoint } | null>(null);
+  const [measureBox, setMeasureBox] = useState<{
+    p1: DrawingPoint;
+    p2: DrawingPoint;
+    locked: boolean;
+  } | null>(null);
+  const [textPrompt, setTextPrompt] = useState<{
+    mode: 'text' | 'callout';
+    x: number;
+    y: number;
+    points: DrawingPoint[];
+  } | null>(null);
   const [textContent, setTextContent] = useState('');
   const [, setRenderTick] = useState(0);
   const moveRafRef = useRef<number | null>(null);
-  const pendingMoveRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const pendingMoveRef = useRef<{
+    clientX: number;
+    clientY: number;
+    shiftKey: boolean;
+  } | null>(null);
 
   const spec = INSTRUMENTS[instrument];
   const tfSeconds = useMemo(
@@ -61,7 +92,6 @@ export function DrawingCanvas({
     [timeframe]
   );
 
-  // Ordered deduplicated candles for magnet snapping
   const orderedCandles = useMemo(() => {
     let isSortedUnique = true;
     let prevTime = -Infinity;
@@ -109,7 +139,6 @@ export function DrawingCanvas({
     measureBox !== null ||
     textPrompt !== null;
 
-  // Keep SVG coordinates synchronized on pan, zoom, price scale drag, or resize
   useEffect(() => {
     if (!chartApi) return;
     const bump = () => {
@@ -130,7 +159,6 @@ export function DrawingCanvas({
     };
   }, [chartApi]);
 
-  // Forward wheel zoom/pan events to the underlying chart canvas when drawing tools capture pointer events
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !chartApi || activeTool === 'cursor') return;
@@ -150,13 +178,37 @@ export function DrawingCanvas({
     };
   }, []);
 
-  // Convert screen (x, y) -> chart (time, price), with optional weak magnet snap to OHLC
+  const chartToScreen = useCallback(
+    (point: DrawingPoint): { x: number; y: number } | null => {
+      if (!chartApi) return null;
+      const x = chartApi.timeToCoordinate(point.time);
+      const y = chartApi.priceToCoordinate(point.price);
+      if (x === null || y === null) return null;
+      return { x, y };
+    },
+    [chartApi]
+  );
+
   const screenToChart = useCallback(
-    (clientX: number, clientY: number, applyMagnet = false): { point: DrawingPoint; x: number; y: number } | null => {
+    (
+      clientX: number,
+      clientY: number,
+      applyMagnet = false,
+      shiftAnchor?: DrawingPoint | null
+    ): { point: DrawingPoint; x: number; y: number } | null => {
       if (!chartApi || !containerRef.current) return null;
       const rect = containerRef.current.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
+      let x = clientX - rect.left;
+      let y = clientY - rect.top;
+
+      if (shiftAnchor) {
+        const anchorPx = chartToScreen(shiftAnchor);
+        if (anchorPx) {
+          const snapped = snapScreenPointToAngle(anchorPx.x, anchorPx.y, x, y);
+          x = snapped.x;
+          y = snapped.y;
+        }
+      }
 
       const time = chartApi.coordinateToTime(x);
       const price = chartApi.coordinateToPrice(y);
@@ -164,7 +216,7 @@ export function DrawingCanvas({
 
       let finalPrice = price;
 
-      if (applyMagnet && orderedCandles.length > 0) {
+      if (applyMagnet && !shiftAnchor && orderedCandles.length > 0) {
         const idx = findNearestCandleIndex(orderedCandles, time);
         const bar = orderedCandles[idx];
         const barX = chartApi.timeToCoordinate(bar.time);
@@ -188,19 +240,23 @@ export function DrawingCanvas({
 
       return { point: { time, price: finalPrice }, x, y };
     },
-    [chartApi, orderedCandles]
+    [chartApi, chartToScreen, orderedCandles]
   );
 
-  // Convert chart (time, price) -> screen pixels
-  const chartToScreen = useCallback(
-    (point: DrawingPoint): { x: number; y: number } | null => {
-      if (!chartApi) return null;
-      const x = chartApi.timeToCoordinate(point.time);
-      const y = chartApi.priceToCoordinate(point.price);
-      if (x === null || y === null) return null;
-      return { x, y };
+  const commitPathDraft = useCallback(
+    (pts: DrawingPoint[]) => {
+      if (pts.length >= 2) {
+        onAddDrawing({
+          id: `drawing_${Date.now()}`,
+          type: 'path',
+          points: pts,
+          color,
+          lineWidth,
+        });
+      }
+      setDraftPoints([]);
     },
-    [chartApi]
+    [color, lineWidth, onAddDrawing]
   );
 
   // Global mouse move/up for freehand brush drawing
@@ -251,11 +307,17 @@ export function DrawingCanvas({
     lineWidth,
   ]);
 
-  // Escape & Delete keyboard handling
+  // Escape, Enter (finish path), & Delete keyboard handling
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      if (e.key === 'Enter' && activeTool === 'path' && draftPoints.length >= 2) {
+        e.preventDefault();
+        commitPathDraft(draftPoints);
+        return;
+      }
 
       if (e.key === 'Escape') {
         if (draftPoints.length > 0 || brushPoints || textPrompt || measureBox) {
@@ -279,35 +341,66 @@ export function DrawingCanvas({
     activeTool,
     selectedId,
     drawingsLocked,
-    draftPoints.length,
+    draftPoints,
     brushPoints,
     textPrompt,
     measureBox,
+    commitPathDraft,
     onCancelTool,
     onDeleteDrawing,
     onSelectDrawing,
   ]);
 
+  const handleCanvasContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (activeTool === 'cursor') return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDraftPoints([]);
+    setBrushPoints(null);
+    setTextPrompt(null);
+    setMeasureBox(null);
+    chartApi?.updateCrosshair(0, 0, false);
+    onCancelTool();
+  };
+
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button === 2 && activeTool !== 'cursor') {
+      e.preventDefault();
+      return;
+    }
     if (e.button !== 0 || activeTool === 'cursor') return;
     if (textPrompt) return;
 
     if (activeTool === 'eraser') {
       const hit = chartApi?.hitTestDrawingAtClient(e.clientX, e.clientY);
-      if (hit) {
+      if (hit && !hit.locked && !drawingsLocked) {
         onDeleteDrawing(hit.id);
         if (selectedId === hit.id) onSelectDrawing(null);
       }
       return;
     }
 
-    const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
+    const shiftAnchor =
+      e.shiftKey && ANGLE_SNAP_TOOLS.has(activeTool)
+        ? activeTool === 'measure' && measureBox && !measureBox.locked
+          ? measureBox.p1
+          : draftPoints.length > 0
+          ? draftPoints[draftPoints.length - 1]
+          : null
+        : null;
+
+    const coords = screenToChart(e.clientX, e.clientY, magnetEnabled, shiftAnchor);
     if (!coords) return;
 
-    if (activeTool === 'horizontal') {
+    if (
+      activeTool === 'horizontal' ||
+      activeTool === 'horizontal_ray' ||
+      activeTool === 'vertical' ||
+      activeTool === 'crossline'
+    ) {
       onAddDrawing({
         id: `drawing_${Date.now()}`,
-        type: 'horizontal',
+        type: activeTool,
         points: [coords.point],
         color,
         lineWidth,
@@ -316,8 +409,26 @@ export function DrawingCanvas({
     }
 
     if (activeTool === 'text') {
-      setTextPrompt({ x: coords.x, y: coords.y, point: coords.point });
+      setTextPrompt({ mode: 'text', x: coords.x, y: coords.y, points: [coords.point] });
       setTextContent('');
+      return;
+    }
+
+    if (activeTool === 'callout') {
+      if (draftPoints.length === 0) {
+        setDraftPoints([coords.point]);
+        setMouseScreen({ x: coords.x, y: coords.y });
+        setMouseChart(coords.point);
+      } else {
+        setTextPrompt({
+          mode: 'callout',
+          x: coords.x,
+          y: coords.y,
+          points: [draftPoints[0], coords.point],
+        });
+        setTextContent('');
+        setDraftPoints([]);
+      }
       return;
     }
 
@@ -339,8 +450,10 @@ export function DrawingCanvas({
       const entry = coords.point;
       const defaultWidth = tfSeconds * 20;
       const priceOffset = Math.max(spec.minMove * 100, entry.price * 0.0025);
-      const targetPrice = activeTool === 'long' ? entry.price + priceOffset * 2 : entry.price - priceOffset * 2;
-      const stopPrice = activeTool === 'long' ? entry.price - priceOffset : entry.price + priceOffset;
+      const targetPrice =
+        activeTool === 'long' ? entry.price + priceOffset * 2 : entry.price - priceOffset * 2;
+      const stopPrice =
+        activeTool === 'long' ? entry.price - priceOffset : entry.price + priceOffset;
 
       onAddDrawing({
         id: `drawing_${Date.now()}`,
@@ -356,7 +469,14 @@ export function DrawingCanvas({
       return;
     }
 
-    // Two-point tools: trendline, arrow, ray, rectangle, fib
+    if (activeTool === 'path') {
+      setDraftPoints((prev) => [...prev, coords.point]);
+      setMouseScreen({ x: coords.x, y: coords.y });
+      setMouseChart(coords.point);
+      return;
+    }
+
+    // Two-point tools: trendline, arrow, ray, extended, rectangle, fib
     if (draftPoints.length === 0) {
       setDraftPoints([coords.point]);
       setMouseScreen({ x: coords.x, y: coords.y });
@@ -374,6 +494,20 @@ export function DrawingCanvas({
     }
   };
 
+  const handleCanvasDoubleClick = () => {
+    if (activeTool !== 'path' || draftPoints.length < 2) return;
+    // Remove duplicate trailing point triggered by the second click of dblclick
+    const cleaned = [...draftPoints];
+    if (cleaned.length >= 3) {
+      const a = chartToScreen(cleaned[cleaned.length - 1]);
+      const b = chartToScreen(cleaned[cleaned.length - 2]);
+      if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 5) {
+        cleaned.pop();
+      }
+    }
+    commitPathDraft(cleaned);
+  };
+
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (activeTool === 'cursor') return;
     chartApi?.updateCrosshair(e.clientX, e.clientY, true);
@@ -384,13 +518,26 @@ export function DrawingCanvas({
       magnetEnabled;
     if (!needsPreview) return;
 
-    pendingMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
+    pendingMoveRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      shiftKey: e.shiftKey,
+    };
     if (moveRafRef.current !== null) return;
     moveRafRef.current = window.requestAnimationFrame(() => {
       moveRafRef.current = null;
       const pos = pendingMoveRef.current;
       if (!pos) return;
-      const coords = screenToChart(pos.clientX, pos.clientY, magnetEnabled);
+      const shiftAnchor =
+        pos.shiftKey && ANGLE_SNAP_TOOLS.has(activeTool)
+          ? activeTool === 'measure' && measureBox && !measureBox.locked
+            ? measureBox.p1
+            : draftPoints.length > 0
+            ? draftPoints[draftPoints.length - 1]
+            : null
+          : null;
+
+      const coords = screenToChart(pos.clientX, pos.clientY, magnetEnabled, shiftAnchor);
       if (!coords) return;
       setMouseScreen({ x: coords.x, y: coords.y });
       setMouseChart(coords.point);
@@ -416,17 +563,25 @@ export function DrawingCanvas({
     }
     onAddDrawing({
       id: `drawing_${Date.now()}`,
-      type: 'text',
-      points: [textPrompt.point],
+      type: textPrompt.mode,
+      points: textPrompt.points,
       color,
       lineWidth,
       text: textContent.trim(),
+      showBackground: textPrompt.mode === 'callout',
     });
     setTextPrompt(null);
     setTextContent('');
   };
 
-  const renderArrowHead = (x1: number, y1: number, x2: number, y2: number, strokeColor: string, width: number) => {
+  const renderArrowHead = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    strokeColor: string,
+    width: number
+  ) => {
     const angle = Math.atan2(y2 - y1, x2 - x1);
     const len = 8 + width * 1.5;
     const a1 = angle - Math.PI / 6;
@@ -458,6 +613,8 @@ export function DrawingCanvas({
     <div
       ref={containerRef}
       onMouseDown={handleCanvasMouseDown}
+      onDoubleClick={handleCanvasDoubleClick}
+      onContextMenu={handleCanvasContextMenu}
       onMouseMove={handleCanvasMouseMove}
       onMouseLeave={handleCanvasMouseLeave}
       style={{ right: PRICE_AXIS_WIDTH, bottom: TIME_AXIS_HEIGHT }}
@@ -471,182 +628,303 @@ export function DrawingCanvas({
     >
       {hasSvgContent && (
         <svg className="w-full h-full overflow-hidden">
-
-        {/* In-progress 2-point draft preview */}
-        {draftPoints.length === 1 && mouseScreen && (() => {
-          const p1 = chartToScreen(draftPoints[0]);
-          if (!p1) return null;
-          const draftColor = resolveStrokeColor(color);
-
-          if (activeTool === 'trendline' || activeTool === 'arrow' || activeTool === 'ray') {
-            let endX = mouseScreen.x;
-            let endY = mouseScreen.y;
-            if (activeTool === 'ray') {
-              const dx = mouseScreen.x - p1.x;
-              const dy = mouseScreen.y - p1.y;
-              const len = Math.hypot(dx, dy);
-              if (len > 0.5) {
-                endX = p1.x + (dx / len) * 3000;
-                endY = p1.y + (dy / len) * 3000;
-              }
-            }
-            return (
-              <>
-                <line
-                  x1={p1.x}
-                  y1={p1.y}
-                  x2={endX}
-                  y2={endY}
-                  stroke={draftColor}
-                  strokeWidth={lineWidth}
-                  strokeDasharray="4 4"
-                />
-                {activeTool === 'arrow' &&
-                  renderArrowHead(p1.x, p1.y, mouseScreen.x, mouseScreen.y, draftColor, lineWidth)}
-              </>
-            );
-          }
-
-          if (activeTool === 'rectangle') {
-            return (
-              <rect
-                x={Math.min(p1.x, mouseScreen.x)}
-                y={Math.min(p1.y, mouseScreen.y)}
-                width={Math.abs(mouseScreen.x - p1.x)}
-                height={Math.abs(mouseScreen.y - p1.y)}
-                fill={draftColor}
-                fillOpacity={0.14}
-                stroke={draftColor}
-                strokeWidth={lineWidth}
-                strokeDasharray="4 4"
-              />
-            );
-          }
-
-          if (activeTool === 'fib') {
-            const x1 = Math.min(p1.x, mouseScreen.x);
-            const x2 = Math.max(p1.x, mouseScreen.x);
-            const dy = mouseScreen.y - p1.y;
-            return (
-              <>
-                {[0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map((lvl) => (
+          {/* Multi-point Path draft */}
+          {activeTool === 'path' &&
+            draftPoints.length >= 1 &&
+            mouseScreen &&
+            (() => {
+              const screenPts = draftPoints
+                .map((p) => chartToScreen(p))
+                .filter((p): p is { x: number; y: number } => p !== null);
+              if (screenPts.length === 0) return null;
+              const draftColor = resolveStrokeColor(color);
+              const lastPt = screenPts[screenPts.length - 1];
+              return (
+                <>
+                  {screenPts.length >= 2 && (
+                    <polyline
+                      points={screenPts.map((p) => `${p.x},${p.y}`).join(' ')}
+                      fill="none"
+                      stroke={draftColor}
+                      strokeWidth={lineWidth}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
                   <line
-                    key={lvl}
-                    x1={x1}
-                    y1={p1.y + dy * lvl}
-                    x2={x2}
-                    y2={p1.y + dy * lvl}
+                    x1={lastPt.x}
+                    y1={lastPt.y}
+                    x2={mouseScreen.x}
+                    y2={mouseScreen.y}
                     stroke={draftColor}
-                    strokeWidth={1}
-                    strokeDasharray="3 3"
+                    strokeWidth={lineWidth}
+                    strokeDasharray="4 4"
                   />
-                ))}
-              </>
-            );
-          }
+                  {screenPts.map((p, idx) => (
+                    <circle
+                      key={idx}
+                      cx={p.x}
+                      cy={p.y}
+                      r={4}
+                      fill="#0B0E14"
+                      stroke={draftColor}
+                      strokeWidth={1.75}
+                    />
+                  ))}
+                </>
+              );
+            })()}
 
-          return null;
-        })()}
+          {/* In-progress 2-point draft preview */}
+          {activeTool !== 'path' &&
+            draftPoints.length === 1 &&
+            mouseScreen &&
+            (() => {
+              const p1 = chartToScreen(draftPoints[0]);
+              if (!p1) return null;
+              const draftColor = resolveStrokeColor(color);
 
-        {/* Freehand brush draft */}
-        {brushPoints && brushPoints.length > 1 && (() => {
-          const pts = brushPoints
-            .map((p) => chartToScreen(p))
-            .filter((p): p is { x: number; y: number } => p !== null);
-          if (pts.length < 2) return null;
-          return (
-            <polyline
-              points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
-              fill="none"
-              stroke={resolveStrokeColor(color)}
-              strokeWidth={lineWidth}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          );
-        })()}
+              if (
+                activeTool === 'trendline' ||
+                activeTool === 'arrow' ||
+                activeTool === 'ray' ||
+                activeTool === 'info_line' ||
+                activeTool === 'trend_angle' ||
+                activeTool === 'extended' ||
+                activeTool === 'callout'
+              ) {
+                let startX = p1.x;
+                let startY = p1.y;
+                let endX = mouseScreen.x;
+                let endY = mouseScreen.y;
+                const dx = mouseScreen.x - p1.x;
+                const dy = mouseScreen.y - p1.y;
+                const len = Math.hypot(dx, dy);
 
-        {/* Ruler / Measure Box */}
-        {measureBox && (() => {
-          const s1 = chartToScreen(measureBox.p1);
-          const s2 = chartToScreen(measureBox.p2);
-          if (!s1 || !s2) return null;
-          const x = Math.min(s1.x, s2.x);
-          const y = Math.min(s1.y, s2.y);
-          const w = Math.abs(s2.x - s1.x);
-          const h = Math.abs(s2.y - s1.y);
-          const diff = measureBox.p2.price - measureBox.p1.price;
-          const pips = (diff * spec.pipScale).toFixed(1);
-          const pct = measureBox.p1.price > 0 ? ((diff / measureBox.p1.price) * 100).toFixed(2) : '0.00';
-          const bars = Math.abs(Math.round((measureBox.p2.time - measureBox.p1.time) / tfSeconds));
-          const isUp = diff >= 0;
-          const boxColor = isUp ? '#2962FF' : '#F23645';
+                if (len > 0.5) {
+                  const ux = dx / len;
+                  const uy = dy / len;
+                  if (activeTool === 'extended') {
+                    startX = p1.x - ux * 3000;
+                    startY = p1.y - uy * 3000;
+                    endX = p1.x + ux * 3000;
+                    endY = p1.y + uy * 3000;
+                  } else if (activeTool === 'ray') {
+                    endX = p1.x + ux * 3000;
+                    endY = p1.y + uy * 3000;
+                  }
+                }
+                const angleDeg = ((-Math.atan2(dy, dx) * 180) / Math.PI).toFixed(1);
+                return (
+                  <>
+                    <line
+                      x1={startX}
+                      y1={startY}
+                      x2={endX}
+                      y2={endY}
+                      stroke={draftColor}
+                      strokeWidth={lineWidth}
+                      strokeDasharray="4 4"
+                    />
+                    {activeTool === 'trend_angle' && len > 6 && (
+                      <>
+                        <line
+                          x1={p1.x}
+                          y1={p1.y}
+                          x2={p1.x + Math.max(36, Math.min(72, len * 0.45))}
+                          y2={p1.y}
+                          stroke={draftColor}
+                          strokeWidth={1}
+                          strokeDasharray="3 3"
+                        />
+                        <text
+                          x={p1.x + 28}
+                          y={p1.y + (dy < 0 ? -12 : 16)}
+                          fill={draftColor}
+                          fontSize="10"
+                          fontWeight="600"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {Number(angleDeg) > 0 ? '+' : ''}
+                          {angleDeg}°
+                        </text>
+                      </>
+                    )}
+                    {activeTool === 'arrow' &&
+                      renderArrowHead(
+                        p1.x,
+                        p1.y,
+                        mouseScreen.x,
+                        mouseScreen.y,
+                        draftColor,
+                        lineWidth
+                      )}
+                  </>
+                );
+              }
 
-          return (
-            <g className="pointer-events-none">
-              <rect
-                x={x}
-                y={y}
-                width={w}
-                height={h}
-                fill={boxColor}
-                fillOpacity={0.14}
-                stroke={boxColor}
-                strokeWidth={1}
-              />
-              <rect
-                x={x + w / 2 - 78}
-                y={isUp ? y - 34 : y + h + 6}
-                width={156}
-                height={28}
-                rx={4}
-                fill={boxColor}
-              />
-              <text
-                x={x + w / 2}
-                y={(isUp ? y - 34 : y + h + 6) + 17}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="10"
-                fontWeight="600"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {diff >= 0 ? '+' : ''}
-                {pips}p ({diff >= 0 ? '+' : ''}
-                {pct}%) · {bars} bars
-              </text>
-            </g>
-          );
-        })()}
+              if (activeTool === 'rectangle') {
+                return (
+                  <rect
+                    x={Math.min(p1.x, mouseScreen.x)}
+                    y={Math.min(p1.y, mouseScreen.y)}
+                    width={Math.abs(mouseScreen.x - p1.x)}
+                    height={Math.abs(mouseScreen.y - p1.y)}
+                    fill={draftColor}
+                    fillOpacity={0.14}
+                    stroke={draftColor}
+                    strokeWidth={lineWidth}
+                    strokeDasharray="4 4"
+                  />
+                );
+              }
 
-        {/* Magnet Snap Indicator */}
-        {magnetEnabled && activeTool !== 'cursor' && mouseChart && (() => {
-          const snapped = chartToScreen(mouseChart);
-          if (!snapped) return null;
-          return (
-            <circle
-              cx={snapped.x}
-              cy={snapped.y}
-              r={4}
-              fill="none"
-              stroke="#2962FF"
-              strokeWidth={1.5}
-              className="pointer-events-none"
-            />
-          );
-        })()}
-      </svg>
+              if (activeTool === 'fib') {
+                const x1 = Math.min(p1.x, mouseScreen.x);
+                const x2 = Math.max(p1.x, mouseScreen.x);
+                const dy = mouseScreen.y - p1.y;
+                return (
+                  <>
+                    {[0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map((lvl) => (
+                      <line
+                        key={lvl}
+                        x1={x1}
+                        y1={p1.y + dy * lvl}
+                        x2={x2}
+                        y2={p1.y + dy * lvl}
+                        stroke={draftColor}
+                        strokeWidth={1}
+                        strokeDasharray="3 3"
+                      />
+                    ))}
+                  </>
+                );
+              }
+
+              return null;
+            })()}
+
+          {/* Freehand brush draft */}
+          {brushPoints &&
+            brushPoints.length > 1 &&
+            (() => {
+              const pts = brushPoints
+                .map((p) => chartToScreen(p))
+                .filter((p): p is { x: number; y: number } => p !== null);
+              if (pts.length < 2) return null;
+              return (
+                <polyline
+                  points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
+                  fill="none"
+                  stroke={resolveStrokeColor(color)}
+                  strokeWidth={lineWidth}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              );
+            })()}
+
+          {/* Ruler / Measure Box */}
+          {measureBox &&
+            (() => {
+              const s1 = chartToScreen(measureBox.p1);
+              const s2 = chartToScreen(measureBox.p2);
+              if (!s1 || !s2) return null;
+              const x = Math.min(s1.x, s2.x);
+              const y = Math.min(s1.y, s2.y);
+              const w = Math.abs(s2.x - s1.x);
+              const h = Math.abs(s2.y - s1.y);
+              const diff = measureBox.p2.price - measureBox.p1.price;
+              const pips = (diff * spec.pipScale).toFixed(1);
+              const pct =
+                measureBox.p1.price > 0
+                  ? ((diff / measureBox.p1.price) * 100).toFixed(2)
+                  : '0.00';
+              const bars = Math.abs(Math.round((measureBox.p2.time - measureBox.p1.time) / tfSeconds));
+              const isUp = diff >= 0;
+              const boxColor = isUp ? '#2962FF' : '#F23645';
+
+              return (
+                <g className="pointer-events-none">
+                  <rect
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    fill={boxColor}
+                    fillOpacity={0.14}
+                    stroke={boxColor}
+                    strokeWidth={1}
+                  />
+                  <rect
+                    x={x + w / 2 - 78}
+                    y={isUp ? y - 34 : y + h + 6}
+                    width={156}
+                    height={28}
+                    rx={4}
+                    fill={boxColor}
+                  />
+                  <text
+                    x={x + w / 2}
+                    y={(isUp ? y - 34 : y + h + 6) + 17}
+                    textAnchor="middle"
+                    fill="#FFFFFF"
+                    fontSize="10"
+                    fontWeight="600"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {diff >= 0 ? '+' : ''}
+                    {pips}p ({diff >= 0 ? '+' : ''}
+                    {pct}%) · {bars} bars
+                  </text>
+                </g>
+              );
+            })()}
+
+          {/* Magnet Snap Indicator */}
+          {magnetEnabled &&
+            activeTool !== 'cursor' &&
+            mouseChart &&
+            (() => {
+              const snapped = chartToScreen(mouseChart);
+              if (!snapped) return null;
+              return (
+                <circle
+                  cx={snapped.x}
+                  cy={snapped.y}
+                  r={4}
+                  fill="none"
+                  stroke="#2962FF"
+                  strokeWidth={1.5}
+                  className="pointer-events-none"
+                />
+              );
+            })()}
+        </svg>
       )}
 
-      {/* Text Note Input Popover */}
+      {/* Multi-point Path helper hint */}
+      {activeTool === 'path' && draftPoints.length >= 2 && (
+        <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded bg-slate-900/90 dark:bg-[#111620]/95 border border-slate-700 dark:border-[#262E3D] text-[11px] font-medium text-white shadow-lg">
+          Double-click or press Enter to finish Path · Esc to cancel
+        </div>
+      )}
+
+      {/* Text / Callout Note Input Popover */}
       {textPrompt && (
         <div
-          style={{ left: Math.min(textPrompt.x, (containerRef.current?.clientWidth ?? 400) - 240), top: textPrompt.y }}
+          style={{
+            left: Math.max(
+              12,
+              Math.min(textPrompt.x, (containerRef.current?.clientWidth ?? 400) - 240)
+            ),
+            top: Math.max(12, Math.min(textPrompt.y, (containerRef.current?.clientHeight ?? 300) - 130)),
+          }}
           onMouseDown={(e) => e.stopPropagation()}
           className="absolute z-30 bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] p-3 rounded-md shadow-xl space-y-2 w-56"
         >
           <div className="text-xs font-semibold text-slate-900 dark:text-[#E6ECF5]">
-            Add Chart Note
+            {textPrompt.mode === 'callout' ? 'Add Callout Note' : 'Add Chart Note'}
           </div>
           <input
             type="text"
