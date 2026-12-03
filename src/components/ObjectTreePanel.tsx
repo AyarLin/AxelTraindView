@@ -19,9 +19,9 @@ interface ObjectTreePanelProps {
   open: boolean;
   onClose: () => void;
   drawings: DrawingItem[];
-  selectedId: string | null;
+  selectedIds: string[];
   spec: InstrumentSpec;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, additive?: boolean) => void;
   onUpdate: (id: string, patch: Partial<DrawingItem>) => void;
   onClone: (id: string) => void;
   onDelete: (id: string) => void;
@@ -33,7 +33,7 @@ export function ObjectTreePanel({
   open,
   onClose,
   drawings,
-  selectedId,
+  selectedIds,
   spec,
   onSelect,
   onUpdate,
@@ -112,14 +112,14 @@ export function ObjectTreePanel({
           </div>
         ) : (
           filtered.map((d) => {
-            const isSelected = d.id === selectedId;
+            const isSelected = selectedIds.includes(d.id);
             const title = d.name || d.text || DRAWING_TOOL_LABELS[d.type];
             const firstPrice = d.points[0]?.price;
             const tfBadge = formatTimeframeBadge(d.visibleTimeframes);
             return (
               <div
                 key={d.id}
-                onClick={() => onSelect(d.id)}
+                onClick={(e) => onSelect(d.id, e.ctrlKey || e.metaKey)}
                 onDoubleClick={() => onOpenSettings(d.id)}
                 className={`group flex items-center justify-between gap-2 px-3 py-2 cursor-pointer transition-colors ${
                   isSelected

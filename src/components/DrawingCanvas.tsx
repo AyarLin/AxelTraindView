@@ -23,9 +23,12 @@ interface DrawingCanvasProps {
   theme: 'dark' | 'light';
   activeTool: DrawingToolType;
   selectedId: string | null;
+  selectedIds?: string[];
   onSelectDrawing: (id: string | null) => void;
+  onSelectDrawings?: (ids: string[]) => void;
   onAddDrawing: (item: DrawingItem) => void;
   onDeleteDrawing: (id: string) => void;
+  onDeleteDrawings?: (ids: string[]) => void;
   onCancelTool: () => void;
   color: string;
   lineWidth: number;
@@ -52,9 +55,12 @@ export function DrawingCanvas({
   theme,
   activeTool,
   selectedId,
+  selectedIds = [],
   onSelectDrawing,
+  onSelectDrawings,
   onAddDrawing,
   onDeleteDrawing,
+  onDeleteDrawings,
   onCancelTool,
   color,
   lineWidth,
@@ -81,6 +87,11 @@ export function DrawingCanvas({
   const [, setRenderTick] = useState(0);
   const moveRafRef = useRef<number | null>(null);
   const pendingMoveRef = useRef<{
+    clientX: number;
+    clientY: number;
+    shiftKey: boolean;
+  } | null>(null);
+  const lastPointerRef = useRef<{
     clientX: number;
     clientY: number;
     shiftKey: boolean;
@@ -214,6 +225,7 @@ export function DrawingCanvas({
       const price = chartApi.coordinateToPrice(y);
       if (time === null || price === null) return null;
 
+      let finalTime = time;
       let finalPrice = price;
 
       if (applyMagnet && !shiftAnchor && orderedCandles.length > 0) {
@@ -224,6 +236,7 @@ export function DrawingCanvas({
           const candidates = [bar.open, bar.high, bar.low, bar.close];
           let bestPrice = finalPrice;
           let bestDist = 24;
+          let snapped = false;
           for (const cand of candidates) {
             const cy = chartApi.priceToCoordinate(cand);
             if (cy !== null) {
@@ -231,14 +244,18 @@ export function DrawingCanvas({
               if (dist < bestDist) {
                 bestDist = dist;
                 bestPrice = cand;
+                snapped = true;
               }
             }
           }
-          finalPrice = bestPrice;
+          if (snapped) {
+            finalPrice = bestPrice;
+            finalTime = bar.time;
+          }
         }
       }
 
-      return { point: { time, price: finalPrice }, x, y };
+      return { point: { time: finalTime, price: finalPrice }, x, y };
     },
     [chartApi, chartToScreen, orderedCandles]
   );
@@ -327,12 +344,21 @@ export function DrawingCanvas({
           setMeasureBox(null);
         } else if (activeTool !== 'cursor') {
           onCancelTool();
+        } else if (onSelectDrawings) {
+          onSelectDrawings([]);
         } else {
           onSelectDrawing(null);
         }
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId && !drawingsLocked) {
-        onDeleteDrawing(selectedId);
-        onSelectDrawing(null);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !drawingsLocked) {
+        const targetIds = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
+        if (targetIds.length > 0) {
+          if (onDeleteDrawings) {
+            onDeleteDrawings(targetIds);
+          } else if (selectedId) {
+            onDeleteDrawing(selectedId);
+            onSelectDrawing(null);
+          }
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -340,6 +366,7 @@ export function DrawingCanvas({
   }, [
     activeTool,
     selectedId,
+    selectedIds,
     drawingsLocked,
     draftPoints,
     brushPoints,
@@ -348,7 +375,9 @@ export function DrawingCanvas({
     commitPathDraft,
     onCancelTool,
     onDeleteDrawing,
+    onDeleteDrawings,
     onSelectDrawing,
+    onSelectDrawings,
   ]);
 
   const handleCanvasContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -512,17 +541,19 @@ export function DrawingCanvas({
     if (activeTool === 'cursor') return;
     chartApi?.updateCrosshair(e.clientX, e.clientY, true);
 
+    lastPointerRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      shiftKey: e.shiftKey,
+    };
+
     const needsPreview =
       draftPoints.length > 0 ||
       (activeTool === 'measure' && measureBox !== null && !measureBox.locked) ||
       magnetEnabled;
     if (!needsPreview) return;
 
-    pendingMoveRef.current = {
-      clientX: e.clientX,
-      clientY: e.clientY,
-      shiftKey: e.shiftKey,
-    };
+    pendingMoveRef.current = lastPointerRef.current;
     if (moveRafRef.current !== null) return;
     moveRafRef.current = window.requestAnimationFrame(() => {
       moveRafRef.current = null;
@@ -550,7 +581,26 @@ export function DrawingCanvas({
     });
   };
 
+  // Re-evaluate magnet snap indicator immediately when Ctrl toggles magnetEnabled
+  useEffect(() => {
+    if (activeTool === 'cursor' || !lastPointerRef.current) return;
+    const pos = lastPointerRef.current;
+    const shiftAnchor =
+      pos.shiftKey && ANGLE_SNAP_TOOLS.has(activeTool)
+        ? activeTool === 'measure' && measureBox && !measureBox.locked
+          ? measureBox.p1
+          : draftPoints.length > 0
+          ? draftPoints[draftPoints.length - 1]
+          : null
+        : null;
+    const coords = screenToChart(pos.clientX, pos.clientY, magnetEnabled, shiftAnchor);
+    if (!coords) return;
+    setMouseScreen({ x: coords.x, y: coords.y });
+    setMouseChart(coords.point);
+  }, [magnetEnabled, activeTool, draftPoints, measureBox, screenToChart]);
+
   const handleCanvasMouseLeave = () => {
+    lastPointerRef.current = null;
     if (activeTool !== 'cursor') {
       chartApi?.updateCrosshair(0, 0, false);
     }

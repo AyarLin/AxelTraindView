@@ -62,6 +62,9 @@ export default function App() {
   const [watchlistOpen, setWatchlistOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const [drawingToolActive, setDrawingToolActive] = useState<boolean>(false);
+  const [anchorDragging, setAnchorDragging] = useState<boolean>(false);
+  const [ctrlHeld, setCtrlHeld] = useState<boolean>(false);
 
   const [status, setStatus] = useState<OandaStatusResponse | null>(null);
   const [candles, setCandles] = useState<CandleBar[]>([]);
@@ -111,6 +114,48 @@ export default function App() {
   const toggleMagnet = useCallback(() => {
     setChartSettings((prev) => ({ ...prev, magnetEnabled: !prev.magnetEnabled }));
   }, []);
+
+  // Track Ctrl/Cmd key state and apply Magnet toggle only while a drawing tool is active or dragging an anchor handle
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Control' || e.ctrlKey || e.metaKey) {
+        setCtrlHeld(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      setCtrlHeld(e.ctrlKey || e.metaKey);
+    };
+    const resetCtrl = () => setCtrlHeld(false);
+    const onVisibility = () => {
+      if (document.hidden) setCtrlHeld(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', resetCtrl);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', resetCtrl);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const canUseCtrlMagnet = drawingToolActive || anchorDragging;
+  const effectiveMagnetEnabled =
+    canUseCtrlMagnet && ctrlHeld
+      ? !chartSettings.magnetEnabled
+      : chartSettings.magnetEnabled;
 
   const checkServerStatus = useCallback(async (signal?: AbortSignal) => {
     const seq = ++statusCheckSeqRef.current;
@@ -394,7 +439,7 @@ export default function App() {
         onToggleVolume={toggleVolume}
         showBidAsk={chartSettings.showBidAsk}
         onToggleBidAsk={toggleBidAsk}
-        magnetEnabled={chartSettings.magnetEnabled}
+        magnetEnabled={effectiveMagnetEnabled}
         onToggleMagnet={toggleMagnet}
         onResetZoom={() => chartRef.current?.resetZoom()}
         onManualRefresh={handleManualRefresh}
@@ -419,9 +464,11 @@ export default function App() {
           theme={theme}
           showVolume={chartSettings.showVolume}
           showBidAsk={chartSettings.showBidAsk}
-          magnetEnabled={chartSettings.magnetEnabled}
+          magnetEnabled={effectiveMagnetEnabled}
           settings={chartSettings}
           onToggleMagnet={toggleMagnet}
+          onDrawingToolActiveChange={setDrawingToolActive}
+          onAnchorDragChange={setAnchorDragging}
           loading={loadingCandles}
           loadingHistory={loadingHistory}
           error={error}

@@ -9,6 +9,7 @@ import { logicalToX, priceToY, timeToLogical } from './chartMath';
 export interface HitTestContext {
   drawings: DrawingItem[];
   selectedId: string | null;
+  selectedIds?: string[];
   hoveredId?: string | null;
   drawingsHidden: boolean;
   drawingsLocked: boolean;
@@ -32,6 +33,13 @@ export interface AnchorHitResult {
 export interface DrawingHitResult {
   item: DrawingItem;
   cursor: string;
+}
+
+export interface MarqueeRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 function projectPoint(
@@ -70,6 +78,54 @@ function distToSegment(
   return Math.hypot(px - projX, py - projY);
 }
 
+function segmentIntersectsRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+
+  const p = [-dx, dx, -dy, dy];
+  const q = [x1 - minX, maxX - x1, y1 - minY, maxY - y1];
+
+  for (let i = 0; i < 4; i++) {
+    if (Math.abs(p[i]) < 1e-9) {
+      if (q[i] < 0) return false;
+    } else {
+      const r = q[i] / p[i];
+      if (p[i] < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+function rectsOverlap(
+  ax1: number,
+  ay1: number,
+  ax2: number,
+  ay2: number,
+  bx1: number,
+  by1: number,
+  bx2: number,
+  by2: number
+): boolean {
+  return !(ax2 < bx1 || ax1 > bx2 || ay2 < by1 || ay1 > by2);
+}
+
 export function hitTestAnchorHandles(
   x: number,
   y: number,
@@ -79,12 +135,14 @@ export function hitTestAnchorHandles(
     return null;
   }
 
-  const candidateIds: string[] = [];
-  if (ctx.selectedId) candidateIds.push(ctx.selectedId);
-  if (ctx.hoveredId && ctx.hoveredId !== ctx.selectedId) {
-    candidateIds.push(ctx.hoveredId);
+  const candidateSet = new Set<string>();
+  if (ctx.selectedId) candidateSet.add(ctx.selectedId);
+  if (ctx.selectedIds) {
+    for (const id of ctx.selectedIds) candidateSet.add(id);
   }
-  if (candidateIds.length === 0) return null;
+  if (ctx.hoveredId) candidateSet.add(ctx.hoveredId);
+  if (candidateSet.size === 0) return null;
+  const candidateIds = Array.from(candidateSet);
 
   const project =
     ctx.projectPoint ??
@@ -365,4 +423,201 @@ export function hitTestDrawings(
   }
 
   return null;
+}
+
+export function hitTestDrawingsInRect(
+  rect: MarqueeRect,
+  ctx: HitTestContext
+): DrawingItem[] {
+  if (ctx.drawingsHidden || ctx.drawings.length === 0 || ctx.candles.length === 0) {
+    return [];
+  }
+
+  const minX = Math.min(rect.x1, rect.x2);
+  const maxX = Math.max(rect.x1, rect.x2);
+  const minY = Math.min(rect.y1, rect.y2);
+  const maxY = Math.max(rect.y1, rect.y2);
+
+  if (maxX - minX < 2 && maxY - minY < 2) {
+    return [];
+  }
+
+  const project =
+    ctx.projectPoint ??
+    ((pt: DrawingPoint) =>
+      projectPoint(
+        pt,
+        ctx.candles,
+        ctx.tfSeconds,
+        ctx.plotWidth,
+        ctx.plotHeight,
+        ctx.barSpacing,
+        ctx.rightOffset,
+        ctx.priceMin,
+        ctx.priceMax
+      ));
+
+  const hits: DrawingItem[] = [];
+
+  for (const item of ctx.drawings) {
+    if (item.hidden || item.points.length === 0) continue;
+    const s1 = project(item.points[0]);
+    if (!s1) continue;
+
+    if (item.type === 'horizontal') {
+      if (s1.y >= minY && s1.y <= maxY) hits.push(item);
+      continue;
+    }
+
+    if (item.type === 'horizontal_ray') {
+      if (s1.y >= minY && s1.y <= maxY && maxX >= s1.x) hits.push(item);
+      continue;
+    }
+
+    if (item.type === 'vertical') {
+      if (s1.x >= minX && s1.x <= maxX) hits.push(item);
+      continue;
+    }
+
+    if (item.type === 'crossline') {
+      if ((s1.x >= minX && s1.x <= maxX) || (s1.y >= minY && s1.y <= maxY)) {
+        hits.push(item);
+      }
+      continue;
+    }
+
+    if (item.type === 'text') {
+      const fontSize = item.fontSize ?? 13;
+      const textLen = (item.text ?? item.name ?? 'Note').length;
+      const estW = Math.max(42, textLen * (fontSize * 0.62));
+      if (rectsOverlap(s1.x - 14, s1.y - fontSize - 6, s1.x + estW + 10, s1.y + 8, minX, minY, maxX, maxY)) {
+        hits.push(item);
+      }
+      continue;
+    }
+
+    if (item.type === 'brush' || item.type === 'path') {
+      let prev: { x: number; y: number } | null = null;
+      let matched = false;
+      for (const p of item.points) {
+        const sp = project(p);
+        if (!sp) continue;
+        if (sp.x >= minX && sp.x <= maxX && sp.y >= minY && sp.y <= maxY) {
+          matched = true;
+          break;
+        }
+        if (prev && segmentIntersectsRect(prev.x, prev.y, sp.x, sp.y, minX, minY, maxX, maxY)) {
+          matched = true;
+          break;
+        }
+        prev = sp;
+      }
+      if (matched) hits.push(item);
+      continue;
+    }
+
+    if (item.points.length < 2) continue;
+    const s2 = project(item.points[1]);
+    if (!s2) continue;
+
+    if (item.type === 'callout') {
+      const fontSize = item.fontSize ?? 12;
+      const boxW = Math.max(52, (item.text?.length ?? 6) * (fontSize * 0.62) + 20);
+      const boxH = fontSize + 14;
+      if (
+        segmentIntersectsRect(s1.x, s1.y, s2.x, s2.y, minX, minY, maxX, maxY) ||
+        rectsOverlap(
+          s2.x - boxW / 2,
+          s2.y - boxH / 2,
+          s2.x + boxW / 2,
+          s2.y + boxH / 2,
+          minX,
+          minY,
+          maxX,
+          maxY
+        )
+      ) {
+        hits.push(item);
+      }
+      continue;
+    }
+
+    if (
+      item.type === 'trendline' ||
+      item.type === 'arrow' ||
+      item.type === 'ray' ||
+      item.type === 'info_line' ||
+      item.type === 'trend_angle' ||
+      item.type === 'extended'
+    ) {
+      let startX = s1.x;
+      let startY = s1.y;
+      let endX = s2.x;
+      let endY = s2.y;
+      const dx = s2.x - s1.x;
+      const dy = s2.y - s1.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 0.5) {
+        const ux = dx / len;
+        const uy = dy / len;
+        if (item.extendLeft || item.type === 'extended') {
+          startX = s1.x - ux * 3200;
+          startY = s1.y - uy * 3200;
+        }
+        if (item.extendRight || item.type === 'ray' || item.type === 'extended') {
+          endX = s1.x + ux * 3200;
+          endY = s1.y + uy * 3200;
+        }
+      }
+      if (segmentIntersectsRect(startX, startY, endX, endY, minX, minY, maxX, maxY)) {
+        hits.push(item);
+      }
+      continue;
+    }
+
+    if (item.type === 'rectangle') {
+      const rx1 = item.extendLeft ? 0 : Math.min(s1.x, s2.x);
+      const rx2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x);
+      const ry1 = Math.min(s1.y, s2.y);
+      const ry2 = Math.max(s1.y, s2.y);
+      if (rectsOverlap(rx1, ry1, rx2, ry2, minX, minY, maxX, maxY)) {
+        hits.push(item);
+      }
+      continue;
+    }
+
+    if (item.type === 'fib') {
+      if (segmentIntersectsRect(s1.x, s1.y, s2.x, s2.y, minX, minY, maxX, maxY)) {
+        hits.push(item);
+        continue;
+      }
+      const x1 = item.extendLeft ? 0 : Math.min(s1.x, s2.x);
+      const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x);
+      const dy = s2.y - s1.y;
+      const levels = (item.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
+      for (const cfg of levels) {
+        const ly = s1.y + dy * cfg.level;
+        if (segmentIntersectsRect(x1, ly, x2, ly, minX, minY, maxX, maxY)) {
+          hits.push(item);
+          break;
+        }
+      }
+      continue;
+    }
+
+    if ((item.type === 'long' || item.type === 'short') && item.points.length >= 3) {
+      const s3 = project(item.points[2]);
+      if (!s3) continue;
+      const leftX = Math.min(s1.x, s2.x);
+      const rightX = Math.max(s1.x, s2.x);
+      const boxW = Math.max(40, rightX - leftX);
+      const topY = Math.min(s1.y, s2.y, s3.y);
+      const botY = Math.max(s1.y, s2.y, s3.y);
+      if (rectsOverlap(leftX, topY, leftX + boxW, botY, minX, minY, maxX, maxY)) {
+        hits.push(item);
+      }
+    }
+  }
+
+  return hits;
 }

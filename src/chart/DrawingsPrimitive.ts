@@ -19,9 +19,13 @@ import { drawDrawingsOnCanvas } from './drawingsRenderer';
 export interface DrawingsPrimitiveState {
   drawings: DrawingItem[];
   overridePoints: { id: string; points: DrawingPoint[] } | null;
+  overridePointsMap: Record<string, DrawingPoint[]> | null;
   extraDrawing: DrawingItem | null;
   selectedId: string | null;
+  selectedIds: string[];
+  previewSelectedIds: string[] | null;
   hoveredId: string | null;
+  marqueeRect: { x1: number; y1: number; x2: number; y2: number } | null;
   activeToolIsCursor: boolean;
   drawingsHidden: boolean;
   theme: 'dark' | 'light';
@@ -137,7 +141,11 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
           ctx,
           drawings: renderList,
           overridePoints: state.overridePoints,
+          overridePointsMap: state.overridePointsMap,
           selectedId: state.extraDrawing ? state.extraDrawing.id : state.selectedId,
+          selectedIds: state.extraDrawing
+            ? [state.extraDrawing.id]
+            : (state.previewSelectedIds ?? state.selectedIds),
           hoveredId: state.hoveredId,
           activeToolIsCursor: state.activeToolIsCursor,
           drawingsHidden: state.drawingsHidden,
@@ -153,6 +161,24 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
           priceMax: 1,
           projectPoint,
         });
+      }
+
+      // 3. Ctrl+Drag Marquee Selection Box
+      if (state.marqueeRect) {
+        const x = Math.min(state.marqueeRect.x1, state.marqueeRect.x2);
+        const y = Math.min(state.marqueeRect.y1, state.marqueeRect.y2);
+        const w = Math.abs(state.marqueeRect.x2 - state.marqueeRect.x1);
+        const h = Math.abs(state.marqueeRect.y2 - state.marqueeRect.y1);
+        if (w > 1 || h > 1) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.12)';
+          ctx.fillRect(x, y, w, h);
+          ctx.strokeStyle = 'rgba(41, 98, 255, 0.85)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([]);
+          ctx.strokeRect(Math.floor(x) + 0.5, Math.floor(y) + 0.5, Math.round(w), Math.round(h));
+          ctx.restore();
+        }
       }
     });
   }

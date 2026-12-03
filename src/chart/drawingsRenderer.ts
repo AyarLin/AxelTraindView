@@ -12,7 +12,9 @@ export interface DrawingsRenderParams {
   ctx: CanvasRenderingContext2D;
   drawings: DrawingItem[];
   overridePoints?: { id: string; points: DrawingPoint[] } | null;
+  overridePointsMap?: Record<string, DrawingPoint[]> | null;
   selectedId: string | null;
+  selectedIds?: string[];
   hoveredId?: string | null;
   activeToolIsCursor: boolean;
   drawingsHidden: boolean;
@@ -96,7 +98,9 @@ export function drawDrawingsOnCanvas({
   ctx,
   drawings,
   overridePoints = null,
+  overridePointsMap = null,
   selectedId,
+  selectedIds = [],
   hoveredId = null,
   activeToolIsCursor,
   drawingsHidden,
@@ -117,6 +121,8 @@ export function drawDrawingsOnCanvas({
   }
 
   const isDark = theme === 'dark';
+  const selectedSet = new Set<string>(selectedIds);
+  if (selectedId) selectedSet.add(selectedId);
 
   const project =
     projectPoint ??
@@ -132,11 +138,12 @@ export function drawDrawingsOnCanvas({
     if (rawItem.hidden) continue;
 
     const points =
-      overridePoints && overridePoints.id === rawItem.id ? overridePoints.points : rawItem.points;
+      overridePointsMap?.[rawItem.id] ??
+      (overridePoints && overridePoints.id === rawItem.id ? overridePoints.points : rawItem.points);
     if (points.length === 0) continue;
 
     const color = resolveColor(rawItem.color, theme);
-    const isSelected = rawItem.id === selectedId && activeToolIsCursor;
+    const isSelected = selectedSet.has(rawItem.id) && activeToolIsCursor;
     const isHovered = rawItem.id === hoveredId && activeToolIsCursor;
     const showHandles = isSelected || isHovered;
     const baseAlpha = Math.max(0.1, Math.min(1, rawItem.opacity ?? 1));
