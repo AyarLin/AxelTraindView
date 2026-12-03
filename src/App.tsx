@@ -115,6 +115,10 @@ export default function App() {
     setChartSettings((prev) => ({ ...prev, magnetEnabled: !prev.magnetEnabled }));
   }, []);
 
+  const handleSelectChartType = useCallback((chartType: ChartSettings['chartType']) => {
+    setChartSettings((prev) => ({ ...prev, chartType }));
+  }, []);
+
   // Track Ctrl/Cmd key state and apply Magnet toggle only while a drawing tool is active or dragging an anchor handle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -435,6 +439,8 @@ export default function App() {
         onSelectInstrument={setSelectedInstrument}
         selectedTimeframe={selectedTimeframe}
         onSelectTimeframe={setSelectedTimeframe}
+        chartType={chartSettings.chartType}
+        onSelectChartType={handleSelectChartType}
         showVolume={chartSettings.showVolume}
         onToggleVolume={toggleVolume}
         showBidAsk={chartSettings.showBidAsk}

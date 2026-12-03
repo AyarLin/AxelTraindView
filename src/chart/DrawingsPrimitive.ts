@@ -13,6 +13,7 @@ import type {
 } from 'lightweight-charts';
 import type { DrawingItem, DrawingPoint } from '../types/drawings';
 import type { CandleBar, InstrumentSpec } from '../types/forex';
+import type { ChartType } from '../types/settings';
 import { clamp, timeToLogical } from './chartMath';
 import { drawDrawingsOnCanvas } from './drawingsRenderer';
 
@@ -35,6 +36,8 @@ export interface DrawingsPrimitiveState {
   showHighLowLines: boolean;
   showCountdown: boolean;
   showLastPriceLabel: boolean;
+  chartType: ChartType;
+  lineChartColor: string;
 }
 
 function formatCountdown(secondsLeft: number): string {
@@ -178,6 +181,49 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
           ctx.setLineDash([]);
           ctx.strokeRect(Math.floor(x) + 0.5, Math.floor(y) + 0.5, Math.round(w), Math.round(h));
           ctx.restore();
+        }
+      }
+
+      // 4. Live right-tip endpoint marker for Line chart (tracks current bar time & live price)
+      if (state.chartType === 'line') {
+        const seriesData = series.data();
+        const lastIdx = seriesData.length - 1;
+        if (lastIdx >= 0) {
+          const lastPoint = seriesData[lastIdx] as
+            | { value?: number; close?: number }
+            | undefined;
+          const lastPrice =
+            lastPoint?.value ??
+            lastPoint?.close ??
+            state.candles[state.candles.length - 1]?.close;
+          if (lastPrice !== undefined && Number.isFinite(lastPrice)) {
+            const tipX = timeScale.logicalToCoordinate(lastIdx as Logical);
+            const tipY = series.priceToCoordinate(lastPrice);
+            if (tipX !== null && tipY !== null && tipX >= -12 && tipX <= plotWidth + 12) {
+              const dotColor = state.lineChartColor || '#2962FF';
+              ctx.save();
+              ctx.setLineDash([]);
+
+              // Soft outer halo
+              ctx.beginPath();
+              ctx.arc(tipX, tipY, 7, 0, Math.PI * 2);
+              ctx.fillStyle = dotColor;
+              ctx.globalAlpha = 0.22;
+              ctx.fill();
+
+              // Crisp inner dot with background ring
+              ctx.globalAlpha = 1;
+              ctx.beginPath();
+              ctx.arc(tipX, tipY, 3.75, 0, Math.PI * 2);
+              ctx.fillStyle = dotColor;
+              ctx.fill();
+              ctx.lineWidth = 1.5;
+              ctx.strokeStyle = isDark ? '#0B0E14' : '#F8FAFC';
+              ctx.stroke();
+
+              ctx.restore();
+            }
+          }
         }
       }
     });

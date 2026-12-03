@@ -783,6 +783,7 @@ export function ForexChart({
             lineWidth={drawingWidth}
             magnetEnabled={magnetEnabled}
             drawingsLocked={drawingsLocked}
+            chartType={settings.chartType}
           />
 
           {/* Historical Scrollback Indicator */}

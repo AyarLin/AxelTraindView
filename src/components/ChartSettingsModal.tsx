@@ -13,6 +13,7 @@ import {
   DEFAULT_CHART_SETTINGS,
   type ChartSettings,
   type ChartTimezone,
+  type ChartType,
   type CrosshairLineStyle,
   type GridMode,
 } from '../types/settings';
@@ -279,56 +280,124 @@ export function ChartSettingsModal({
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5">
             {activeTab === 'symbol' && (
               <>
-                <section className="space-y-2.5">
-                  <h3 className="text-xs font-semibold text-slate-500 dark:text-[#8693A6]">
-                    Candles
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
-                    <ColorSwatchInput
-                      label="Bullish body"
-                      value={settings.bullBodyColor}
-                      onChange={(v) => update('bullBodyColor', v)}
-                    />
-                    <ColorSwatchInput
-                      label="Bearish body"
-                      value={settings.bearBodyColor}
-                      onChange={(v) => update('bearBodyColor', v)}
-                    />
-                    <ColorSwatchInput
-                      label="Bullish wick"
-                      value={settings.bullWickColor}
-                      onChange={(v) => update('bullWickColor', v)}
-                    />
-                    <ColorSwatchInput
-                      label="Bearish wick"
-                      value={settings.bearWickColor}
-                      onChange={(v) => update('bearWickColor', v)}
-                    />
-                  </div>
-
-                  <div className="pt-1 border-t border-slate-100 dark:border-[#1E2534]">
-                    <SettingToggle
-                      label="Candle borders"
-                      description="Draw crisp 1px outlines around candle bodies"
-                      checked={settings.showCandleBorders}
-                      onChange={(v) => update('showCandleBorders', v)}
-                    />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 pt-1">
-                      <ColorSwatchInput
-                        label="Bullish border"
-                        value={settings.bullBorderColor}
-                        onChange={(v) => update('bullBorderColor', v)}
-                        disabled={!settings.showCandleBorders}
-                      />
-                      <ColorSwatchInput
-                        label="Bearish border"
-                        value={settings.bearBorderColor}
-                        onChange={(v) => update('bearBorderColor', v)}
-                        disabled={!settings.showCandleBorders}
-                      />
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] font-medium text-slate-800 dark:text-[#E6ECF5]">
+                        Chart type
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-[#8693A6]">
+                        Switch between Candlestick bars and closing-price Line
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 p-0.5 rounded-md bg-slate-100 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#242C3D]">
+                      {(
+                        [
+                          { id: 'candles', label: 'Candles' },
+                          { id: 'line', label: 'Line' },
+                        ] as { id: ChartType; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => update('chartType', opt.id)}
+                          className={`px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                            settings.chartType === opt.id
+                              ? 'bg-[#2962FF] text-white'
+                              : 'text-slate-600 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </section>
+
+                {settings.chartType === 'candles' ? (
+                  <section className="pt-3 border-t border-slate-200 dark:border-[#222938] space-y-2.5">
+                    <h3 className="text-xs font-semibold text-slate-500 dark:text-[#8693A6]">
+                      Candles
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
+                      <ColorSwatchInput
+                        label="Bullish body"
+                        value={settings.bullBodyColor}
+                        onChange={(v) => update('bullBodyColor', v)}
+                      />
+                      <ColorSwatchInput
+                        label="Bearish body"
+                        value={settings.bearBodyColor}
+                        onChange={(v) => update('bearBodyColor', v)}
+                      />
+                      <ColorSwatchInput
+                        label="Bullish wick"
+                        value={settings.bullWickColor}
+                        onChange={(v) => update('bullWickColor', v)}
+                      />
+                      <ColorSwatchInput
+                        label="Bearish wick"
+                        value={settings.bearWickColor}
+                        onChange={(v) => update('bearWickColor', v)}
+                      />
+                    </div>
+
+                    <div className="pt-1 border-t border-slate-100 dark:border-[#1E2534]">
+                      <SettingToggle
+                        label="Candle borders"
+                        description="Draw crisp 1px outlines around candle bodies"
+                        checked={settings.showCandleBorders}
+                        onChange={(v) => update('showCandleBorders', v)}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 pt-1">
+                        <ColorSwatchInput
+                          label="Bullish border"
+                          value={settings.bullBorderColor}
+                          onChange={(v) => update('bullBorderColor', v)}
+                          disabled={!settings.showCandleBorders}
+                        />
+                        <ColorSwatchInput
+                          label="Bearish border"
+                          value={settings.bearBorderColor}
+                          onChange={(v) => update('bearBorderColor', v)}
+                          disabled={!settings.showCandleBorders}
+                        />
+                      </div>
+                    </div>
+                  </section>
+                ) : (
+                  <section className="pt-3 border-t border-slate-200 dark:border-[#222938] space-y-3">
+                    <h3 className="text-xs font-semibold text-slate-500 dark:text-[#8693A6]">
+                      Line
+                    </h3>
+                    <ColorSwatchInput
+                      label="Line color"
+                      value={settings.lineChartColor}
+                      onChange={(v) => update('lineChartColor', v)}
+                    />
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-xs text-slate-600 dark:text-[#9AA5B8]">
+                        Line thickness
+                      </span>
+                      <div className="flex items-center gap-1 p-0.5 rounded-md bg-slate-100 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#242C3D]">
+                        {([1, 2, 3] as const).map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => update('lineChartWidth', w)}
+                            className={`px-3 py-1 rounded text-xs font-mono font-medium transition-colors cursor-pointer ${
+                              settings.lineChartWidth === w
+                                ? 'bg-[#2962FF] text-white'
+                                : 'text-slate-600 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {w}px
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                )}
 
                 <section className="pt-3 border-t border-slate-200 dark:border-[#222938] space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-[#8693A6]">

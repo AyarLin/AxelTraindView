@@ -209,6 +209,31 @@ export function hitTestAnchorHandles(
       continue;
     }
 
+    if (item.type === 'rectangle') {
+      if (item.points.length < 2) continue;
+      const s1 = project(item.points[0]);
+      const s2 = project(item.points[1]);
+      if (!s1 || !s2) continue;
+      const midX = (s1.x + s2.x) * 0.5;
+      const midY = (s1.y + s2.y) * 0.5;
+      const handles = [
+        { x: s1.x, y: s1.y, pointIndex: 0 },
+        { x: s2.x, y: s2.y, pointIndex: 1 },
+        { x: s2.x, y: s1.y, pointIndex: 2 },
+        { x: s1.x, y: s2.y, pointIndex: 3 },
+        { x: midX, y: s1.y, pointIndex: 4 },
+        { x: s2.x, y: midY, pointIndex: 5 },
+        { x: midX, y: s2.y, pointIndex: 6 },
+        { x: s1.x, y: midY, pointIndex: 7 },
+      ];
+      for (const h of handles) {
+        if (Math.hypot(x - h.x, y - h.y) <= hitRadius) {
+          return { id: item.id, pointIndex: h.pointIndex, cursor: 'default' };
+        }
+      }
+      continue;
+    }
+
     if (
       item.type === 'trendline' ||
       item.type === 'arrow' ||
@@ -216,7 +241,6 @@ export function hitTestAnchorHandles(
       item.type === 'info_line' ||
       item.type === 'trend_angle' ||
       item.type === 'extended' ||
-      item.type === 'rectangle' ||
       item.type === 'fib' ||
       item.type === 'callout'
     ) {

@@ -3,6 +3,7 @@ import {
   ColorType,
   CrosshairMode,
   HistogramSeries,
+  LineSeries,
   LineStyle,
   TickMarkType,
   createChart,
@@ -13,6 +14,7 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type ITextWatermarkPluginApi,
+  type LineData,
   type Logical,
   type Time,
   type UTCTimestamp,
@@ -36,6 +38,7 @@ import {
 import {
   DEFAULT_CHART_SETTINGS,
   type ChartSettings,
+  type ChartType,
   type CrosshairLineStyle,
 } from '../types/settings';
 import { DrawingsPrimitive } from './DrawingsPrimitive';
@@ -191,6 +194,45 @@ interface MarqueeDragState {
 const EMPTY_DRAWINGS: DrawingItem[] = [];
 const EMPTY_IDS: string[] = [];
 
+function applyHandlePointDrag(
+  type: DrawingItem['type'],
+  origPoints: DrawingPoint[],
+  pointIndex: number,
+  pt: DrawingPoint
+): DrawingPoint[] {
+  if (type === 'rectangle' && origPoints.length >= 2) {
+    const p0 = origPoints[0];
+    const p1 = origPoints[1];
+    switch (pointIndex) {
+      case 0:
+        return [pt, p1];
+      case 1:
+        return [p0, pt];
+      case 2:
+        return [
+          { time: p0.time, price: pt.price },
+          { time: pt.time, price: p1.price },
+        ];
+      case 3:
+        return [
+          { time: pt.time, price: p0.price },
+          { time: p1.time, price: pt.price },
+        ];
+      case 4:
+        return [{ time: p0.time, price: pt.price }, p1];
+      case 5:
+        return [p0, { time: pt.time, price: p1.price }];
+      case 6:
+        return [p0, { time: p1.time, price: pt.price }];
+      case 7:
+        return [{ time: pt.time, price: p0.price }, p1];
+      default:
+        return origPoints;
+    }
+  }
+  return origPoints.map((p, idx) => (idx === pointIndex ? pt : p));
+}
+
 export function CustomChartCanvas({
   ref,
   instrument,
@@ -222,12 +264,16 @@ export function CustomChartCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const lineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const primitiveRef = useRef<DrawingsPrimitive | null>(null);
+  const primitiveSeriesRef = useRef<ISeriesApi<'Candlestick' | 'Line'> | null>(null);
   const hoveredIdRef = useRef<string | null>(null);
   const bidLineRef = useRef<IPriceLine | null>(null);
   const askLineRef = useRef<IPriceLine | null>(null);
+  const priceLineSeriesRef = useRef<ISeriesApi<'Candlestick' | 'Line'> | null>(null);
+  const prevChartTypeRef = useRef<ChartType>(settings.chartType);
 
   const spec = INSTRUMENTS[instrument];
   const tfSeconds = useMemo(
@@ -376,23 +422,32 @@ export function CustomChartCanvas({
     };
   }, []);
 
-  const projectPoint = useCallback((pt: DrawingPoint): { x: number; y: number } | null => {
-    const chart = chartRef.current;
-    const series = candleSeriesRef.current;
-    const list = candlesRef.current;
-    if (!chart || !series || list.length === 0) return null;
-    const logical = timeToLogical(list, pt.time, propsRef.current.tfSeconds);
-    if (logical === null) return null;
-    const x = chart.timeScale().logicalToCoordinate(logical as Logical);
-    const y = series.priceToCoordinate(pt.price);
-    if (x === null || y === null) return null;
-    return { x, y };
+  const getMainSeries = useCallback((): ISeriesApi<'Candlestick' | 'Line'> | null => {
+    return propsRef.current.settings.chartType === 'line'
+      ? lineSeriesRef.current
+      : candleSeriesRef.current;
   }, []);
+
+  const projectPoint = useCallback(
+    (pt: DrawingPoint): { x: number; y: number } | null => {
+      const chart = chartRef.current;
+      const series = getMainSeries();
+      const list = candlesRef.current;
+      if (!chart || !series || list.length === 0) return null;
+      const logical = timeToLogical(list, pt.time, propsRef.current.tfSeconds);
+      if (logical === null) return null;
+      const x = chart.timeScale().logicalToCoordinate(logical as Logical);
+      const y = series.priceToCoordinate(pt.price);
+      if (x === null || y === null) return null;
+      return { x, y };
+    },
+    [getMainSeries]
+  );
 
   const plotXYToChartPoint = useCallback(
     (x: number, y: number, applyMagnet: boolean): DrawingPoint | null => {
       const chart = chartRef.current;
-      const series = candleSeriesRef.current;
+      const series = getMainSeries();
       const list = candlesRef.current;
       if (!chart || !series || list.length === 0) return null;
 
@@ -414,7 +469,10 @@ export function CustomChartCanvas({
         if (barLogical !== null) {
           const barX = timeScale.logicalToCoordinate(barLogical as Logical);
           if (barX !== null && Math.abs(barX - x) < 28) {
-            const candidates = [bar.open, bar.high, bar.low, bar.close];
+            const candidates =
+              propsRef.current.settings.chartType === 'line'
+                ? [bar.close]
+                : [bar.open, bar.high, bar.low, bar.close];
             let bestPrice = price;
             let bestDist = 24;
             let snapped = false;
@@ -439,7 +497,7 @@ export function CustomChartCanvas({
 
       return { time: finalTime, price };
     },
-    []
+    [getMainSeries]
   );
 
   // Initialize TradingView Lightweight Charts instance once
@@ -533,7 +591,10 @@ export function CustomChartCanvas({
       },
     });
 
+    const isLineInit = init.settings.chartType === 'line';
+
     const candleSeries = chart.addSeries(CandlestickSeries, {
+      visible: !isLineInit,
       upColor: init.settings.bullBodyColor,
       downColor: init.settings.bearBodyColor,
       wickUpColor: init.settings.bullWickColor,
@@ -541,8 +602,22 @@ export function CustomChartCanvas({
       borderVisible: init.settings.showCandleBorders,
       borderUpColor: init.settings.bullBorderColor,
       borderDownColor: init.settings.bearBorderColor,
-      priceLineVisible: init.settings.showLastPriceLine,
-      lastValueVisible: init.settings.showLastPriceLabel,
+      priceLineVisible: !isLineInit && init.settings.showLastPriceLine,
+      lastValueVisible: !isLineInit && init.settings.showLastPriceLabel,
+      priceFormat: {
+        type: 'price',
+        precision: init.spec.decimals,
+        minMove: init.spec.minMove,
+      },
+    });
+
+    const lineSeries = chart.addSeries(LineSeries, {
+      visible: isLineInit,
+      color: init.settings.lineChartColor,
+      lineWidth: init.settings.lineChartWidth,
+      crosshairMarkerVisible: false,
+      priceLineVisible: isLineInit && init.settings.showLastPriceLine,
+      lastValueVisible: isLineInit && init.settings.showLastPriceLabel,
       priceFormat: {
         type: 'price',
         precision: init.spec.decimals,
@@ -595,14 +670,20 @@ export function CustomChartCanvas({
       showHighLowLines: init.settings.showHighLowLines,
       showCountdown: init.settings.showCountdown,
       showLastPriceLabel: init.settings.showLastPriceLabel,
+      chartType: init.settings.chartType,
+      lineChartColor: init.settings.lineChartColor,
     });
-    candleSeries.attachPrimitive(primitive);
+    const initialMainSeries = isLineInit ? lineSeries : candleSeries;
+    initialMainSeries.attachPrimitive(primitive);
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
+    lineSeriesRef.current = lineSeries;
     volumeSeriesRef.current = volumeSeries;
     watermarkRef.current = watermark;
     primitiveRef.current = primitive;
+    primitiveSeriesRef.current = initialMainSeries;
+    prevChartTypeRef.current = init.settings.chartType;
 
     const handleLogicalRangeChange = (range: { from: number; to: number } | null) => {
       if (range && range.from < 30 && candlesRef.current.length > 0) {
@@ -653,16 +734,19 @@ export function CustomChartCanvas({
       if (viewportNotifyRafRef.current !== null) {
         window.cancelAnimationFrame(viewportNotifyRafRef.current);
       }
-      candleSeries.detachPrimitive(primitive);
+      primitiveSeriesRef.current?.detachPrimitive(primitive);
       watermark.detach();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
+      lineSeriesRef.current = null;
       volumeSeriesRef.current = null;
       watermarkRef.current = null;
       primitiveRef.current = null;
+      primitiveSeriesRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
+      priceLineSeriesRef.current = null;
     };
   }, [notifyViewportListeners]);
 
@@ -670,9 +754,10 @@ export function CustomChartCanvas({
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
+    const lineSeries = lineSeriesRef.current;
     const volumeSeries = volumeSeriesRef.current;
     const watermark = watermarkRef.current;
-    if (!chart || !candleSeries || !volumeSeries) return;
+    if (!chart || !candleSeries || !lineSeries || !volumeSeries) return;
 
     const isDark = theme === 'dark';
     const borderColor = isDark ? '#1E2634' : '#CBD5E1';
@@ -736,7 +821,10 @@ export function CustomChartCanvas({
       chart.timeScale().scrollToPosition(settings.rightMarginBars, false);
     }
 
+    const isLine = settings.chartType === 'line';
+
     candleSeries.applyOptions({
+      visible: !isLine,
       upColor: settings.bullBodyColor,
       downColor: settings.bearBodyColor,
       wickUpColor: settings.bullWickColor,
@@ -744,14 +832,40 @@ export function CustomChartCanvas({
       borderVisible: settings.showCandleBorders,
       borderUpColor: settings.bullBorderColor,
       borderDownColor: settings.bearBorderColor,
-      priceLineVisible: settings.showLastPriceLine,
-      lastValueVisible: settings.showLastPriceLabel,
+      priceLineVisible: !isLine && settings.showLastPriceLine,
+      lastValueVisible: !isLine && settings.showLastPriceLabel,
       priceFormat: {
         type: 'price',
         precision: spec.decimals,
         minMove: spec.minMove,
       },
     });
+
+    lineSeries.applyOptions({
+      visible: isLine,
+      color: settings.lineChartColor,
+      lineWidth: settings.lineChartWidth,
+      crosshairMarkerVisible: false,
+      priceLineVisible: isLine && settings.showLastPriceLine,
+      lastValueVisible: isLine && settings.showLastPriceLabel,
+      priceFormat: {
+        type: 'price',
+        precision: spec.decimals,
+        minMove: spec.minMove,
+      },
+    });
+
+    if (prevChartTypeRef.current !== settings.chartType) {
+      prevChartTypeRef.current = settings.chartType;
+      const primitive = primitiveRef.current;
+      const targetSeries = isLine ? lineSeries : candleSeries;
+      if (primitive && primitiveSeriesRef.current !== targetSeries) {
+        primitiveSeriesRef.current?.detachPrimitive(primitive);
+        targetSeries.attachPrimitive(primitive);
+        primitiveSeriesRef.current = targetSeries;
+        primitive.requestUpdate();
+      }
+    }
 
     volumeSeries.applyOptions({
       visible: showVolume,
@@ -790,8 +904,11 @@ export function CustomChartCanvas({
       const pt = plotXYToChartPoint(pointer.x, pointer.y, magnetEnabled);
       if (pt) {
         if (drag.kind === 'handle') {
-          drag.currentPoints = drag.origPoints.map((p, idx) =>
-            idx === drag.pointIndex ? pt : p
+          drag.currentPoints = applyHandlePointDrag(
+            drag.type,
+            drag.origPoints,
+            drag.pointIndex,
+            pt
           );
         } else {
           const dt = pt.time - drag.startPoint.time;
@@ -824,28 +941,41 @@ export function CustomChartCanvas({
     volumeSeries.setData(vData);
   }, [settings.bullVolumeColor, settings.bearVolumeColor]);
 
-  // Sync Bid / Ask horizontal price lines
+  // Sync Bid / Ask horizontal price lines on the active visible series (Candles or Line)
   useEffect(() => {
-    const candleSeries = candleSeriesRef.current;
-    if (!candleSeries) return;
+    const targetSeries =
+      settings.chartType === 'line' ? lineSeriesRef.current : candleSeriesRef.current;
+    if (!targetSeries) return;
+
+    if (priceLineSeriesRef.current && priceLineSeriesRef.current !== targetSeries) {
+      if (bidLineRef.current) {
+        priceLineSeriesRef.current.removePriceLine(bidLineRef.current);
+        bidLineRef.current = null;
+      }
+      if (askLineRef.current) {
+        priceLineSeriesRef.current.removePriceLine(askLineRef.current);
+        askLineRef.current = null;
+      }
+    }
+    priceLineSeriesRef.current = targetSeries;
 
     const shouldShow =
       showBidAsk && quote !== null && quote.instrument === instrument && quote.bid > 0;
 
     if (!shouldShow || !quote) {
       if (bidLineRef.current) {
-        candleSeries.removePriceLine(bidLineRef.current);
+        targetSeries.removePriceLine(bidLineRef.current);
         bidLineRef.current = null;
       }
       if (askLineRef.current) {
-        candleSeries.removePriceLine(askLineRef.current);
+        targetSeries.removePriceLine(askLineRef.current);
         askLineRef.current = null;
       }
       return;
     }
 
     if (!bidLineRef.current) {
-      bidLineRef.current = candleSeries.createPriceLine({
+      bidLineRef.current = targetSeries.createPriceLine({
         price: quote.bid,
         color: settings.bidLineColor,
         lineWidth: 1,
@@ -861,7 +991,7 @@ export function CustomChartCanvas({
     }
 
     if (!askLineRef.current) {
-      askLineRef.current = candleSeries.createPriceLine({
+      askLineRef.current = targetSeries.createPriceLine({
         price: quote.ask,
         color: settings.askLineColor,
         lineWidth: 1,
@@ -875,7 +1005,14 @@ export function CustomChartCanvas({
         color: settings.askLineColor,
       });
     }
-  }, [quote, instrument, showBidAsk, settings.bidLineColor, settings.askLineColor]);
+  }, [
+    quote,
+    instrument,
+    showBidAsk,
+    settings.chartType,
+    settings.bidLineColor,
+    settings.askLineColor,
+  ]);
 
   // Sync DrawingsPrimitive state + 1s countdown ticker
   useEffect(() => {
@@ -903,6 +1040,8 @@ export function CustomChartCanvas({
       showHighLowLines: settings.showHighLowLines,
       showCountdown: settings.showCountdown,
       showLastPriceLabel: settings.showLastPriceLabel,
+      chartType: settings.chartType,
+      lineChartColor: settings.lineChartColor,
     });
   }, [
     drawings,
@@ -917,6 +1056,8 @@ export function CustomChartCanvas({
     settings.showHighLowLines,
     settings.showCountdown,
     settings.showLastPriceLabel,
+    settings.chartType,
+    settings.lineChartColor,
   ]);
 
   useEffect(() => {
@@ -927,12 +1068,13 @@ export function CustomChartCanvas({
     return () => window.clearInterval(id);
   }, [settings.showCountdown]);
 
-  // Sync Candles & Volume data efficiently (O(1) update on live ticks, preserve scroll position across timeframe switches)
+  // Sync Candles, Line & Volume data efficiently (O(1) update on live ticks, preserve scroll position across timeframe switches)
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
+    const lineSeries = lineSeriesRef.current;
     const volumeSeries = volumeSeriesRef.current;
-    if (!chart || !candleSeries || !volumeSeries) return;
+    if (!chart || !candleSeries || !lineSeries || !volumeSeries) return;
 
     const prevKey = lastSeriesKeyRef.current;
     const instrumentChanged = prevKey.instrument !== instrument;
@@ -947,6 +1089,7 @@ export function CustomChartCanvas({
 
       if (orderedCandles.length === 0) {
         candleSeries.setData([]);
+        lineSeries.setData([]);
         volumeSeries.setData([]);
         notifyViewportListeners();
         return;
@@ -973,6 +1116,7 @@ export function CustomChartCanvas({
       prevCandlesObjRef.current = orderedCandles;
       prevBarsMetaRef.current = null;
       candleSeries.setData([]);
+      lineSeries.setData([]);
       volumeSeries.setData([]);
       notifyViewportListeners();
       return;
@@ -1020,6 +1164,10 @@ export function CustomChartCanvas({
           low: c.low,
           close: c.close,
         });
+        lineSeries.update({
+          time: c.time as UTCTimestamp,
+          value: c.close,
+        });
         volumeSeries.update({
           time: c.time as UTCTimestamp,
           value: c.volume,
@@ -1065,6 +1213,7 @@ export function CustomChartCanvas({
     }
 
     const cData: CandlestickData<Time>[] = new Array(len);
+    const lData: LineData<Time>[] = new Array(len);
     const vData: HistogramData<Time>[] = new Array(len);
     for (let i = 0; i < len; i++) {
       const c = orderedCandles[i];
@@ -1075,6 +1224,10 @@ export function CustomChartCanvas({
         low: c.low,
         close: c.close,
       };
+      lData[i] = {
+        time: c.time as UTCTimestamp,
+        value: c.close,
+      };
       vData[i] = {
         time: c.time as UTCTimestamp,
         value: c.volume,
@@ -1083,6 +1236,7 @@ export function CustomChartCanvas({
     }
 
     candleSeries.setData(cData);
+    lineSeries.setData(lData);
     volumeSeries.setData(vData);
     prevBarsMetaRef.current = { firstTime, lastTime, length: len };
 
@@ -1131,12 +1285,12 @@ export function CustomChartCanvas({
         return logicalToTime(list, logical, propsRef.current.tfSeconds);
       },
       priceToCoordinate: (price: number) => {
-        const series = candleSeriesRef.current;
+        const series = getMainSeries();
         if (!series) return null;
         return series.priceToCoordinate(price);
       },
       coordinateToPrice: (y: number) => {
-        const series = candleSeriesRef.current;
+        const series = getMainSeries();
         if (!series) return null;
         const p = series.coordinateToPrice(y);
         return p === null ? null : Number(p);
@@ -1171,7 +1325,7 @@ export function CustomChartCanvas({
       },
       updateCrosshair: (clientX: number, clientY: number, active: boolean) => {
         const chart = chartRef.current;
-        const series = candleSeriesRef.current;
+        const series = getMainSeries();
         const el = containerRef.current;
         if (!chart || !series || !el) return;
         if (!active) {
@@ -1250,7 +1404,7 @@ export function CustomChartCanvas({
         return hit ? hit.item : null;
       },
     }),
-    [getPlotSize, notifyViewportListeners, projectPoint]
+    [getMainSeries, getPlotSize, notifyViewportListeners, projectPoint]
   );
 
   // Zero-lag drawing selection, Ctrl+drag marquee box, anchor resize, body move, and empty-plot click-to-unselect
@@ -1586,8 +1740,11 @@ export function CustomChartCanvas({
         if (!pt) return;
 
         if (drag.kind === 'handle') {
-          drag.currentPoints = drag.origPoints.map((p, idx) =>
-            idx === drag.pointIndex ? pt : p
+          drag.currentPoints = applyHandlePointDrag(
+            drag.type,
+            drag.origPoints,
+            drag.pointIndex,
+            pt
           );
         } else if (drag.multiItems) {
           const dt = pt.time - drag.startPoint.time;

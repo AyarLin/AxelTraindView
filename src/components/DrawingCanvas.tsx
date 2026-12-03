@@ -14,6 +14,7 @@ import {
   type TimeframeId,
 } from '../types/forex';
 import { snapScreenPointToAngle } from '../utils/drawingUtils';
+import type { ChartType } from '../types/settings';
 
 interface DrawingCanvasProps {
   chartApi: ChartCoordinateApi | null;
@@ -34,6 +35,7 @@ interface DrawingCanvasProps {
   lineWidth: number;
   magnetEnabled: boolean;
   drawingsLocked: boolean;
+  chartType?: ChartType;
 }
 
 const ANGLE_SNAP_TOOLS = new Set<DrawingToolType>([
@@ -66,6 +68,7 @@ export function DrawingCanvas({
   lineWidth,
   magnetEnabled,
   drawingsLocked,
+  chartType = 'candles',
 }: DrawingCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
@@ -233,7 +236,8 @@ export function DrawingCanvas({
         const bar = orderedCandles[idx];
         const barX = chartApi.timeToCoordinate(bar.time);
         if (barX !== null && Math.abs(barX - x) < 28) {
-          const candidates = [bar.open, bar.high, bar.low, bar.close];
+          const candidates =
+            chartType === 'line' ? [bar.close] : [bar.open, bar.high, bar.low, bar.close];
           let bestPrice = finalPrice;
           let bestDist = 24;
           let snapped = false;
@@ -257,7 +261,7 @@ export function DrawingCanvas({
 
       return { point: { time: finalTime, price: finalPrice }, x, y };
     },
-    [chartApi, chartToScreen, orderedCandles]
+    [chartApi, chartToScreen, chartType, orderedCandles]
   );
 
   const commitPathDraft = useCallback(

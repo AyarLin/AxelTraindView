@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart2,
+  ChevronDown,
   Crosshair,
   Maximize2,
   Moon,
@@ -10,6 +11,7 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
   INSTRUMENT_LIST,
   INSTRUMENTS,
@@ -18,12 +20,15 @@ import {
   type OandaStatusResponse,
   type TimeframeId,
 } from '../types/forex';
+import type { ChartType } from '../types/settings';
 
 interface TopToolbarProps {
   selectedInstrument: InstrumentId;
   onSelectInstrument: (id: InstrumentId) => void;
   selectedTimeframe: TimeframeId;
   onSelectTimeframe: (tf: TimeframeId) => void;
+  chartType: ChartType;
+  onSelectChartType: (type: ChartType) => void;
   showVolume: boolean;
   onToggleVolume: () => void;
   showBidAsk: boolean;
@@ -42,11 +47,37 @@ interface TopToolbarProps {
   liveActive: boolean;
 }
 
+function ChartTypeIcon({ type }: { type: ChartType }) {
+  if (type === 'line') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+        <path
+          d="M2.5 13L6.5 8.5L10.25 11.25L15.5 4.75"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <path d="M5.5 2.5V5M5.5 11.5V15.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <rect x="4" y="5" width="3" height="6.5" rx="0.6" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M12.5 3.5V6.5M12.5 13V15.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <rect x="11" y="6.5" width="3" height="6.5" rx="0.6" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function TopToolbar({
   selectedInstrument,
   onSelectInstrument,
   selectedTimeframe,
   onSelectTimeframe,
+  chartType,
+  onSelectChartType,
   showVolume,
   onToggleVolume,
   showBidAsk,
@@ -66,6 +97,26 @@ export function TopToolbar({
 }: TopToolbarProps) {
   const isConfigured = status?.configured ?? false;
   const isConnected = Boolean(status?.connected && liveActive);
+  const [chartTypeMenuOpen, setChartTypeMenuOpen] = useState(false);
+  const chartTypeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!chartTypeMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (chartTypeMenuRef.current && !chartTypeMenuRef.current.contains(e.target as Node)) {
+        setChartTypeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChartTypeMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [chartTypeMenuOpen]);
 
   return (
     <header className="h-12 shrink-0 flex items-center justify-between gap-4 px-3 sm:px-4 bg-white dark:bg-[#111620] border-b border-slate-200 dark:border-[#1E2634] select-none">
@@ -156,6 +207,68 @@ export function TopToolbar({
               </button>
             );
           })}
+        </div>
+
+        <div className="h-5 w-px bg-slate-200 dark:bg-[#1E2634] shrink-0" />
+
+        {/* Chart Type Selector (Candles / Line) */}
+        <div ref={chartTypeMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setChartTypeMenuOpen((v) => !v)}
+            title="Chart type"
+            aria-label="Chart type"
+            aria-expanded={chartTypeMenuOpen}
+            aria-haspopup="menu"
+            className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+              chartTypeMenuOpen
+                ? 'bg-slate-100 dark:bg-[#1A2232] text-slate-900 dark:text-[#E6ECF5]'
+                : 'text-slate-700 dark:text-[#CBD5E1] hover:text-slate-900 dark:hover:text-[#E6ECF5] hover:bg-slate-100 dark:hover:bg-[#18202E]'
+            }`}
+          >
+            <ChartTypeIcon type={chartType} />
+            <span className="hidden xl:inline">
+              {chartType === 'line' ? 'Line' : 'Candles'}
+            </span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
+          {chartTypeMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Chart type options"
+              className="absolute left-0 top-full mt-1.5 w-36 py-1 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#262E3D] shadow-xl z-50"
+            >
+              {(
+                [
+                  { id: 'candles', label: 'Candles' },
+                  { id: 'line', label: 'Line' },
+                ] as { id: ChartType; label: string }[]
+              ).map((opt) => {
+                const active = chartType === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    onClick={() => {
+                      onSelectChartType(opt.id);
+                      setChartTypeMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-xs font-medium text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#2962FF]/12 text-[#2962FF] dark:bg-[#2962FF]/20 dark:text-[#6694FF]'
+                        : 'text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#1E2634]'
+                    }`}
+                  >
+                    <ChartTypeIcon type={opt.id} />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 

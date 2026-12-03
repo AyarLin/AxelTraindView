@@ -1,9 +1,13 @@
+export type ChartType = 'candles' | 'line';
 export type GridMode = 'none' | 'both' | 'vertical' | 'horizontal';
 export type CrosshairLineStyle = 'dashed' | 'solid' | 'dotted';
 export type ChartTimezone = 'UTC' | 'local';
 
 export interface ChartSettings {
-  // Symbol / Candles
+  // Symbol / Chart Type & Candles
+  chartType: ChartType;
+  lineChartColor: string;
+  lineChartWidth: 1 | 2 | 3;
   bullBodyColor: string;
   bearBodyColor: string;
   bullWickColor: string;
@@ -46,6 +50,9 @@ export interface ChartSettings {
 }
 
 export const DEFAULT_CHART_SETTINGS: ChartSettings = {
+  chartType: 'candles',
+  lineChartColor: '#2962FF',
+  lineChartWidth: 2,
   bullBodyColor: '#089981',
   bearBodyColor: '#F23645',
   bullWickColor: '#089981',

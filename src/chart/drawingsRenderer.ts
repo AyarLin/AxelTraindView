@@ -525,8 +525,16 @@ export function drawDrawingsOnCanvas({
       }
 
       if (showHandles) {
+        const midX = (s1.x + s2.x) * 0.5;
+        const midY = (s1.y + s2.y) * 0.5;
         drawAnchorHandle(ctx, s1.x, s1.y, color, rawItem.locked);
+        drawAnchorHandle(ctx, s2.x, s1.y, color, rawItem.locked);
         drawAnchorHandle(ctx, s2.x, s2.y, color, rawItem.locked);
+        drawAnchorHandle(ctx, s1.x, s2.y, color, rawItem.locked);
+        drawAnchorHandle(ctx, midX, s1.y, color, rawItem.locked);
+        drawAnchorHandle(ctx, s2.x, midY, color, rawItem.locked);
+        drawAnchorHandle(ctx, midX, s2.y, color, rawItem.locked);
+        drawAnchorHandle(ctx, s1.x, midY, color, rawItem.locked);
       }
       ctx.restore();
       continue;
