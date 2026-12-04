@@ -6,10 +6,13 @@ import {
   type HoveredCandleInfo,
 } from '../chart/CustomChartCanvas';
 import {
+  isDrawableTool,
   isDrawingVisibleOnTimeframe,
+  type DrawableType,
   type DrawingItem,
   type DrawingPoint,
   type DrawingToolType,
+  type ToolStylePresetsMap,
 } from '../types/drawings';
 import { DEFAULT_CHART_SETTINGS, type ChartSettings, type ChartTimezone } from '../types/settings';
 import {
@@ -22,10 +25,17 @@ import {
   type TimeframeId,
 } from '../types/forex';
 import {
+  DEFAULT_TOOL_STYLE,
+  cloneToolStyle,
+  extractStylePatch,
+  extractToolStyleFromItem,
+  getToolStylePreset,
   loadFavoriteTools,
   loadInstrumentDrawings,
+  loadToolStylePresets,
   saveFavoriteTools,
   saveInstrumentDrawings,
+  saveToolStylePresets,
 } from '../utils/drawingUtils';
 import {
   formatPrice,
@@ -201,8 +211,7 @@ export function ForexChart({
   const [activeTool, setActiveTool] = useState<DrawingToolType>('cursor');
   const [selectedDrawingIds, setSelectedDrawingIds] = useState<string[]>([]);
   const [editingDrawingId, setEditingDrawingId] = useState<string | null>(null);
-  const [drawingColor, setDrawingColor] = useState<string>('#E6ECF5');
-  const [drawingWidth, setDrawingWidth] = useState<number>(2);
+  const [toolPresets, setToolPresets] = useState<ToolStylePresetsMap>(() => loadToolStylePresets());
   const [stayInDrawingMode, setStayInDrawingMode] = useState<boolean>(false);
   const [drawingsLocked, setDrawingsLocked] = useState<boolean>(false);
   const [drawingsHidden, setDrawingsHidden] = useState<boolean>(false);
@@ -259,6 +268,10 @@ export function ForexChart({
   useEffect(() => {
     saveFavoriteTools(favoriteTools);
   }, [favoriteTools]);
+
+  useEffect(() => {
+    saveToolStylePresets(toolPresets);
+  }, [toolPresets]);
 
   // Prune selection IDs hidden or deleted on newly switched timeframe
   useEffect(() => {
@@ -358,20 +371,52 @@ export function ForexChart({
     [commitDrawings]
   );
 
+  const syncToolPresetsFromPatch = useCallback(
+    (updatedItems: DrawingItem[], patch: Partial<DrawingItem>) => {
+      const stylePatch = extractStylePatch(patch);
+      if (!stylePatch || updatedItems.length === 0) return;
+      setToolPresets((prev) => {
+        const next: ToolStylePresetsMap = { ...prev };
+        if (updatedItems.length === 1) {
+          const item = updatedItems[0];
+          next[item.type] = extractToolStyleFromItem(item);
+        } else {
+          const touchedTypes = new Set<DrawableType>();
+          for (const item of updatedItems) {
+            if (touchedTypes.has(item.type)) continue;
+            touchedTypes.add(item.type);
+            const current = getToolStylePreset(prev, item.type);
+            next[item.type] = cloneToolStyle({ ...current, ...stylePatch });
+          }
+        }
+        return next;
+      });
+    },
+    []
+  );
+
   const handleUpdateDrawingPatch = useCallback(
     (id: string, patch: Partial<DrawingItem>) => {
+      const target = drawingsRef.current.find((d) => d.id === id);
       commitDrawings((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+      if (target) {
+        syncToolPresetsFromPatch([{ ...target, ...patch }], patch);
+      }
     },
-    [commitDrawings]
+    [commitDrawings, syncToolPresetsFromPatch]
   );
 
   const handleUpdateDrawingsPatchBatch = useCallback(
     (ids: string[], patch: Partial<DrawingItem>) => {
       if (ids.length === 0) return;
       const set = new Set(ids);
+      const updatedItems = drawingsRef.current
+        .filter((d) => set.has(d.id))
+        .map((d) => ({ ...d, ...patch }));
       commitDrawings((prev) => prev.map((d) => (set.has(d.id) ? { ...d, ...patch } : d)));
+      syncToolPresetsFromPatch(updatedItems, patch);
     },
-    [commitDrawings]
+    [commitDrawings, syncToolPresetsFromPatch]
   );
 
   const handleCloneDrawings = useCallback(
@@ -427,19 +472,10 @@ export function ForexChart({
     [handleDeleteDrawings]
   );
 
-  const handleChangeColor = (nextColor: string) => {
-    setDrawingColor(nextColor);
-    if (selectedDrawingIds.length > 0) {
-      handleUpdateDrawingsPatchBatch(selectedDrawingIds, { color: nextColor });
-    }
-  };
-
-  const handleChangeLineWidth = (nextWidth: number) => {
-    setDrawingWidth(nextWidth);
-    if (selectedDrawingIds.length > 0) {
-      handleUpdateDrawingsPatchBatch(selectedDrawingIds, { lineWidth: nextWidth });
-    }
-  };
+  const activeToolStyle = useMemo(
+    () => (isDrawableTool(activeTool) ? getToolStylePreset(toolPresets, activeTool) : null),
+    [activeTool, toolPresets]
+  );
 
   const handleRemoveSelectedOrAll = useCallback(() => {
     if (selectedDrawingIds.length > 0) {
@@ -742,14 +778,7 @@ export function ForexChart({
             visible={favoritesBarVisible}
             activeTool={activeTool}
             favoriteTools={favoriteTools}
-            onToggleFavoriteTool={handleToggleFavoriteTool}
             onSelectTool={setActiveTool}
-            color={drawingColor}
-            onChangeColor={handleChangeColor}
-            lineWidth={drawingWidth}
-            onChangeLineWidth={handleChangeLineWidth}
-            hasSelection={selectedDrawingIds.length > 0}
-            onDeleteSelected={() => handleDeleteDrawings(selectedDrawingIds)}
           />
 
           {/* Selected Drawing Contextual Floating Toolbar */}
@@ -779,8 +808,9 @@ export function ForexChart({
             onDeleteDrawing={handleDeleteDrawing}
             onDeleteDrawings={handleDeleteDrawings}
             onCancelTool={() => setActiveTool('cursor')}
-            color={drawingColor}
-            lineWidth={drawingWidth}
+            color={activeToolStyle?.color ?? DEFAULT_TOOL_STYLE.color}
+            lineWidth={activeToolStyle?.lineWidth ?? DEFAULT_TOOL_STYLE.lineWidth}
+            toolStyle={activeToolStyle ?? DEFAULT_TOOL_STYLE}
             magnetEnabled={magnetEnabled}
             drawingsLocked={drawingsLocked}
             chartType={settings.chartType}

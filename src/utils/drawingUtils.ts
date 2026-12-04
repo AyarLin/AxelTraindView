@@ -1,8 +1,11 @@
 import {
   DEFAULT_FAVORITE_TOOLS,
   DEFAULT_POSITION_CALC,
+  type DrawableType,
   type DrawingItem,
   type DrawingToolType,
+  type ToolStylePreset,
+  type ToolStylePresetsMap,
 } from '../types/drawings';
 import {
   TIMEFRAMES,
@@ -12,6 +15,7 @@ import {
 } from '../types/forex';
 
 const FAVORITES_KEY = 'vantagefx:favorite-tools:v1';
+const TOOL_PRESETS_KEY = 'vantagefx:tool-style-presets:v1';
 const LEGACY_MIGRATED_PREFIX = 'vantagefx:drawings-migrated:v1:';
 
 export function getInstrumentDrawingsKey(instrument: InstrumentId): string {
@@ -85,6 +89,113 @@ export function loadFavoriteTools(): DrawingToolType[] {
 export function saveFavoriteTools(tools: DrawingToolType[]): void {
   try {
     window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(tools));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export const DEFAULT_TOOL_STYLE: ToolStylePreset = {
+  color: '#E6ECF5',
+  lineWidth: 2,
+};
+
+const STYLE_KEYS: readonly (keyof ToolStylePreset)[] = [
+  'color',
+  'lineWidth',
+  'lineStyle',
+  'opacity',
+  'extendLeft',
+  'extendRight',
+  'showMidline',
+  'fillOpacity',
+  'fibLevels',
+  'fibShowBg',
+  'fontSize',
+  'showBackground',
+  'positionCalc',
+];
+
+export function getDefaultToolStyle(type: DrawableType): ToolStylePreset {
+  if (type === 'callout') {
+    return { color: '#E6ECF5', lineWidth: 2, showBackground: true };
+  }
+  return { color: '#E6ECF5', lineWidth: 2 };
+}
+
+export function cloneToolStyle(style: ToolStylePreset): ToolStylePreset {
+  return {
+    ...style,
+    fibLevels: style.fibLevels ? style.fibLevels.map((l) => ({ ...l })) : undefined,
+    positionCalc: style.positionCalc ? { ...style.positionCalc } : undefined,
+  };
+}
+
+export function getToolStylePreset(
+  map: ToolStylePresetsMap,
+  type: DrawableType
+): ToolStylePreset {
+  const base = getDefaultToolStyle(type);
+  const stored = map[type];
+  if (!stored) return base;
+  return cloneToolStyle({ ...base, ...stored });
+}
+
+export function extractStylePatch(
+  patch: Partial<DrawingItem>
+): Partial<ToolStylePreset> | null {
+  let hasAny = false;
+  const out: Partial<ToolStylePreset> = {};
+  for (const key of STYLE_KEYS) {
+    if (key in patch) {
+      hasAny = true;
+      if (key === 'fibLevels') {
+        out.fibLevels = patch.fibLevels?.map((l) => ({ ...l }));
+      } else if (key === 'positionCalc') {
+        out.positionCalc = patch.positionCalc ? { ...patch.positionCalc } : undefined;
+      } else {
+        (out as Record<string, unknown>)[key] = patch[key];
+      }
+    }
+  }
+  return hasAny ? out : null;
+}
+
+export function extractToolStyleFromItem(item: DrawingItem): ToolStylePreset {
+  return cloneToolStyle({
+    color: item.color,
+    lineWidth: item.lineWidth,
+    lineStyle: item.lineStyle,
+    opacity: item.opacity,
+    extendLeft: item.extendLeft,
+    extendRight: item.extendRight,
+    showMidline: item.showMidline,
+    fillOpacity: item.fillOpacity,
+    fibLevels: item.fibLevels,
+    fibShowBg: item.fibShowBg,
+    fontSize: item.fontSize,
+    showBackground: item.showBackground,
+    positionCalc: item.positionCalc,
+  });
+}
+
+export function loadToolStylePresets(): ToolStylePresetsMap {
+  try {
+    const raw = window.localStorage.getItem(TOOL_PRESETS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ToolStylePresetsMap;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return {};
+}
+
+export function saveToolStylePresets(map: ToolStylePresetsMap): void {
+  try {
+    window.localStorage.setItem(TOOL_PRESETS_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage error
   }

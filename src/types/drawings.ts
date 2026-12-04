@@ -166,3 +166,26 @@ export function isDrawingVisibleOnTimeframe(
   }
   return item.visibleTimeframes.includes(timeframe);
 }
+
+export interface ToolStylePreset {
+  color: string;
+  lineWidth: number;
+  lineStyle?: DrawingLineStyle;
+  opacity?: number;
+  extendLeft?: boolean;
+  extendRight?: boolean;
+  showMidline?: boolean;
+  fillOpacity?: number;
+  fibLevels?: FibLevelConfig[];
+  fibShowBg?: boolean;
+  fontSize?: number;
+  showBackground?: boolean;
+  positionCalc?: PositionCalcConfig;
+}
+
+export type ToolStylePresetsMap = Partial<Record<DrawableType, ToolStylePreset>>;
+
+export function isDrawableTool(tool: DrawingToolType): tool is DrawableType {
+  return tool !== 'cursor' && tool !== 'eraser' && tool !== 'measure';
+}
+

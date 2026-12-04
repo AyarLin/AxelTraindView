@@ -1,77 +1,125 @@
 import {
-  ArrowUpRight,
   Brush,
   Eraser,
-  GripVertical,
   MessageSquare,
-  Plus,
   Ruler,
-  SlidersHorizontal,
   Spline,
-  Square,
-  Star,
-  Trash2,
   TrendingUp,
   Type,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { FAVORITABLE_TOOLS, type DrawingToolType } from '../types/drawings';
 
+const FAVORITES_POS_KEY = 'vantagefx:favorites-toolbar-pos:v1';
+
 interface FavoritesToolbarProps {
   visible: boolean;
   activeTool: DrawingToolType;
   favoriteTools: DrawingToolType[];
-  onToggleFavoriteTool: (tool: DrawingToolType) => void;
   onSelectTool: (tool: DrawingToolType) => void;
-  color: string;
-  onChangeColor: (color: string) => void;
-  lineWidth: number;
-  onChangeLineWidth: (width: number) => void;
-  hasSelection: boolean;
-  onDeleteSelected: () => void;
 }
 
-const SWATCH_COLORS = ['#E6ECF5', '#2962FF', '#089981', '#F23645', '#F59E0B', '#A855F7'];
+function loadSavedPosition(): { x: number; y: number } {
+  try {
+    const raw = window.localStorage.getItem(FAVORITES_POS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (
+        typeof parsed.x === 'number' &&
+        Number.isFinite(parsed.x) &&
+        typeof parsed.y === 'number' &&
+        Number.isFinite(parsed.y)
+      ) {
+        return { x: Math.max(8, parsed.x), y: Math.max(8, parsed.y) };
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return { x: 14, y: 58 };
+}
 
 function renderToolIcon(tool: DrawingToolType) {
   switch (tool) {
-    case 'long':
+    case 'arrow':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-          <line x1="3" y1="6" x2="21" y2="6" />
-          <line x1="3" y1="12" x2="21" y2="12" />
-          <line x1="3" y1="18" x2="21" y2="18" />
-          <text x="9" y="10.5" fill="currentColor" stroke="none" fontSize="6.5" fontWeight="700" fontFamily="monospace">
-            L
-          </text>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="6.4" y1="17.6" x2="17.6" y2="6.4" />
+          <polygon points="15.8,8.2 10.6,9.5 14.5,13.4" fill="currentColor" stroke="none" />
+          <circle cx="5" cy="19" r="2" />
+          <circle cx="19" cy="5" r="2" />
         </svg>
       );
-    case 'short':
+    case 'rectangle':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-          <line x1="3" y1="6" x2="21" y2="6" />
-          <line x1="3" y1="12" x2="21" y2="12" />
-          <line x1="3" y1="18" x2="21" y2="18" />
-          <text x="9" y="16.5" fill="currentColor" stroke="none" fontSize="6.5" fontWeight="700" fontFamily="monospace">
-            S
-          </text>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="7" y1="5" x2="17" y2="5" />
+          <line x1="19" y1="7" x2="19" y2="17" />
+          <line x1="17" y1="19" x2="7" y2="19" />
+          <line x1="5" y1="17" x2="5" y2="7" />
+          <circle cx="5" cy="5" r="2" />
+          <circle cx="19" cy="5" r="2" />
+          <circle cx="19" cy="19" r="2" />
+          <circle cx="5" cy="19" r="2" />
         </svg>
       );
-    case 'eraser':
-      return <Eraser className="w-3.5 h-3.5" />;
+    case 'fib':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+          <line x1="4" y1="6" x2="20" y2="6" />
+          <line x1="4" y1="10" x2="16" y2="10" />
+          <line x1="4" y1="14" x2="20" y2="14" />
+          <line x1="8" y1="18" x2="20" y2="18" />
+          <circle cx="18" cy="10" r="2" />
+          <circle cx="6" cy="18" r="2" />
+        </svg>
+      );
     case 'trendline':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
           <circle cx="5" cy="19" r="2" />
           <circle cx="19" cy="5" r="2" />
         </svg>
       );
-    case 'arrow':
-      return <ArrowUpRight className="w-3.5 h-3.5" />;
+    case 'long':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="7" y1="6" x2="20" y2="6" />
+          <line x1="4" y1="12.5" x2="20" y2="12.5" />
+          <line x1="7" y1="18.5" x2="20" y2="18.5" />
+          <circle cx="5" cy="6" r="2" />
+          <circle cx="5" cy="18.5" r="2" />
+          <path d="M 11.2 7.6 V 11.1 H 13.8" strokeWidth="1.4" />
+        </svg>
+      );
+    case 'short':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="7" y1="5.5" x2="20" y2="5.5" />
+          <line x1="4" y1="11.5" x2="20" y2="11.5" />
+          <line x1="7" y1="18.5" x2="20" y2="18.5" />
+          <circle cx="5" cy="5.5" r="2" />
+          <circle cx="5" cy="18.5" r="2" />
+          <text
+            x="12.5"
+            y="16.7"
+            textAnchor="middle"
+            fill="currentColor"
+            stroke="none"
+            fontSize="6"
+            fontWeight="700"
+            fontFamily="ui-sans-serif, system-ui, sans-serif"
+          >
+            S
+          </text>
+        </svg>
+      );
+    case 'eraser':
+      return <Eraser className="w-[17px] h-[17px]" strokeWidth={1.6} />;
     case 'ray':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="10.5" y2="13.5" />
           <line x1="13.5" y1="10.5" x2="20" y2="4" />
           <circle cx="5" cy="19" r="2" />
@@ -80,7 +128,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'info_line':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
           <circle cx="5" cy="19" r="2" />
           <circle cx="19" cy="5" r="2" />
@@ -89,7 +137,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'extended':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="3.5" y1="20.5" x2="7.5" y2="16.5" />
           <line x1="10.5" y1="13.5" x2="13.5" y2="10.5" />
           <line x1="16.5" y1="7.5" x2="20.5" y2="3.5" />
@@ -99,7 +147,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'trend_angle':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
           <line x1="7" y1="19" x2="20.5" y2="19" />
           <path d="M 11.5 19 A 6.5 6.5 0 0 0 9.6 14.4" />
@@ -109,7 +157,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'horizontal':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="3" y1="12" x2="10" y2="12" />
           <line x1="14" y1="12" x2="21" y2="12" />
           <circle cx="12" cy="12" r="2" />
@@ -117,14 +165,14 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'horizontal_ray':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="7" y1="12" x2="21" y2="12" />
           <circle cx="5" cy="12" r="2" />
         </svg>
       );
     case 'vertical':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="12" y1="3" x2="12" y2="10" />
           <line x1="12" y1="14" x2="12" y2="21" />
           <circle cx="12" cy="12" r="2" />
@@ -132,7 +180,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'crossline':
       return (
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="3" y1="12" x2="10" y2="12" />
           <line x1="14" y1="12" x2="21" y2="12" />
           <line x1="12" y1="3" x2="12" y2="10" />
@@ -140,22 +188,18 @@ function renderToolIcon(tool: DrawingToolType) {
           <circle cx="12" cy="12" r="2" />
         </svg>
       );
-    case 'rectangle':
-      return <Square className="w-3.5 h-3.5" />;
-    case 'fib':
-      return <SlidersHorizontal className="w-3.5 h-3.5" />;
     case 'path':
-      return <Spline className="w-3.5 h-3.5" />;
+      return <Spline className="w-[17px] h-[17px]" strokeWidth={1.6} />;
     case 'brush':
-      return <Brush className="w-3.5 h-3.5" />;
+      return <Brush className="w-[17px] h-[17px]" strokeWidth={1.6} />;
     case 'text':
-      return <Type className="w-3.5 h-3.5" />;
+      return <Type className="w-[17px] h-[17px]" strokeWidth={1.6} />;
     case 'callout':
-      return <MessageSquare className="w-3.5 h-3.5" />;
+      return <MessageSquare className="w-[17px] h-[17px]" strokeWidth={1.6} />;
     case 'measure':
-      return <Ruler className="w-3.5 h-3.5" />;
+      return <Ruler className="w-[17px] h-[17px]" strokeWidth={1.6} />;
     default:
-      return <TrendingUp className="w-3.5 h-3.5" />;
+      return <TrendingUp className="w-[17px] h-[17px]" strokeWidth={1.6} />;
   }
 }
 
@@ -163,18 +207,9 @@ export function FavoritesToolbar({
   visible,
   activeTool,
   favoriteTools,
-  onToggleFavoriteTool,
   onSelectTool,
-  color,
-  onChangeColor,
-  lineWidth,
-  onChangeLineWidth,
-  hasSelection,
-  onDeleteSelected,
 }: FavoritesToolbarProps) {
-  const [pos, setPos] = useState<{ x: number; y: number }>({ x: 14, y: 58 });
-  const [showPalette, setShowPalette] = useState(false);
-  const [showCustomize, setShowCustomize] = useState(false);
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => loadSavedPosition());
   const barRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<{
     startX: number;
@@ -188,46 +223,47 @@ export function FavoritesToolbar({
       if (!draggingRef.current) return;
       const dx = e.clientX - draggingRef.current.startX;
       const dy = e.clientY - draggingRef.current.startY;
+      const parent = barRef.current?.parentElement;
+      const maxX = parent
+        ? Math.max(8, parent.clientWidth - (barRef.current?.offsetWidth ?? 160) - 8)
+        : 2000;
+      const maxY = parent
+        ? Math.max(8, parent.clientHeight - (barRef.current?.offsetHeight ?? 40) - 8)
+        : 2000;
       setPos({
-        x: Math.max(8, draggingRef.current.origX + dx),
-        y: Math.max(8, draggingRef.current.origY + dy),
+        x: Math.min(maxX, Math.max(8, draggingRef.current.origX + dx)),
+        y: Math.min(maxY, Math.max(8, draggingRef.current.origY + dy)),
       });
     };
     const onMouseUp = () => {
+      if (!draggingRef.current) return;
       draggingRef.current = null;
-    };
-    const onOutside = (e: MouseEvent) => {
-      if (barRef.current && !barRef.current.contains(e.target as Node)) {
-        setShowPalette(false);
-        setShowCustomize(false);
-      }
+      setPos((latest) => {
+        try {
+          window.localStorage.setItem(FAVORITES_POS_KEY, JSON.stringify(latest));
+        } catch {
+          // Ignore storage error
+        }
+        return latest;
+      });
     };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
-    window.addEventListener('mousedown', onOutside);
     return () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
-      window.removeEventListener('mousedown', onOutside);
     };
   }, []);
 
-  if (!visible) return null;
-
-  const btnCls = (active: boolean) =>
-    `w-7 h-7 rounded flex items-center justify-center transition-colors cursor-pointer ${
-      active
-        ? 'bg-[#2962FF]/20 text-[#2962FF] dark:text-[#6694FF]'
-        : 'text-slate-600 dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#1E2634]'
-    }`;
+  if (!visible || favoriteTools.length === 0) return null;
 
   return (
     <div
       ref={barRef}
       style={{ left: pos.x, top: pos.y }}
-      className="absolute z-20 flex items-center gap-0.5 px-1.5 py-1 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#262E3D] shadow-lg select-none"
+      className="absolute z-20 flex items-center gap-0.5 px-1.5 py-1 rounded-[8px] bg-white/95 dark:bg-[#141720]/95 backdrop-blur-sm border border-slate-200 dark:border-white/[0.08] shadow-[0_6px_22px_rgba(0,0,0,0.45)] select-none"
     >
-      {/* Drag Grip */}
+      {/* 2x4 Dot Drag Grip */}
       <button
         type="button"
         onMouseDown={(e) => {
@@ -241,15 +277,25 @@ export function FavoritesToolbar({
         }}
         title="Drag toolbar"
         aria-label="Drag favorites toolbar"
-        className="w-5 h-7 flex items-center justify-center text-slate-400 dark:text-[#64748B] hover:text-slate-600 dark:hover:text-[#CBD5E1] cursor-grab active:cursor-grabbing"
+        className="w-5 h-8 mr-0.5 flex items-center justify-center text-slate-400 dark:text-[#686C77] hover:text-slate-600 dark:hover:text-[#A3A7B3] cursor-grab active:cursor-grabbing"
       >
-        <GripVertical className="w-3.5 h-3.5" />
+        <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+          <circle cx="3" cy="2.5" r="1" />
+          <circle cx="7" cy="2.5" r="1" />
+          <circle cx="3" cy="6" r="1" />
+          <circle cx="7" cy="6" r="1" />
+          <circle cx="3" cy="9.5" r="1" />
+          <circle cx="7" cy="9.5" r="1" />
+          <circle cx="3" cy="13" r="1" />
+          <circle cx="7" cy="13" r="1" />
+        </svg>
       </button>
 
-      {/* Dynamic Starred Tools */}
+      {/* Starred Drawing Tools */}
       {favoriteTools.map((toolId) => {
         const meta = FAVORITABLE_TOOLS.find((t) => t.id === toolId);
         if (!meta) return null;
+        const active = activeTool === toolId;
         return (
           <button
             key={toolId}
@@ -257,133 +303,16 @@ export function FavoritesToolbar({
             onClick={() => onSelectTool(toolId)}
             title={meta.label}
             aria-label={meta.label}
-            className={btnCls(activeTool === toolId)}
+            className={`w-8 h-8 rounded-[6px] flex items-center justify-center transition-colors cursor-pointer ${
+              active
+                ? 'bg-[#2962FF]/15 text-[#2962FF] dark:bg-[#2962FF]/22 dark:text-[#6694FF]'
+                : 'text-slate-600 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-white/[0.08] hover:text-slate-900 dark:hover:text-white'
+            }`}
           >
             {renderToolIcon(toolId)}
           </button>
         );
       })}
-
-      {/* Customize Starred Tools Popover */}
-      <div className="relative">
-        <button
-          type="button"
-          onClick={() => {
-            setShowCustomize((v) => !v);
-            setShowPalette(false);
-          }}
-          title="Customize Favorite Tools"
-          aria-label="Customize favorite tools"
-          className={btnCls(showCustomize)}
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
-
-        {showCustomize && (
-          <div className="absolute left-0 top-9 z-40 w-48 max-h-64 overflow-y-auto py-1 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#262E3D] shadow-xl">
-            <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-[#8693A6] border-b border-slate-200 dark:border-[#262E3D]">
-              Star Favorite Tools
-            </div>
-            {FAVORITABLE_TOOLS.map((t) => {
-              const isFav = favoriteTools.includes(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onToggleFavoriteTool(t.id)}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs text-slate-700 dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#1E2634] cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    {renderToolIcon(t.id)}
-                    <span>{t.label}</span>
-                  </span>
-                  <Star
-                    className={`w-3 h-3 ${
-                      isFav ? 'text-amber-400 fill-amber-400' : 'text-slate-300 dark:text-slate-600'
-                    }`}
-                  />
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="w-px h-4 bg-slate-200 dark:bg-[#262E3D] mx-1" />
-
-      {/* Color & Width Popover Trigger */}
-      <div className="relative">
-        <button
-          type="button"
-          onClick={() => {
-            setShowPalette((v) => !v);
-            setShowCustomize(false);
-          }}
-          title="Line Color & Width"
-          aria-label="Line color and width"
-          className="w-7 h-7 rounded flex items-center justify-center hover:bg-slate-100 dark:hover:bg-[#1E2634] cursor-pointer"
-        >
-          <span
-            className="w-3.5 h-3.5 rounded-full border border-slate-300 dark:border-slate-600"
-            style={{ backgroundColor: color }}
-          />
-        </button>
-
-        {showPalette && (
-          <div className="absolute left-0 top-9 z-40 p-2.5 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#262E3D] shadow-xl space-y-2.5 w-44">
-            <div className="flex items-center justify-between gap-1">
-              {SWATCH_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => onChangeColor(c)}
-                  style={{ backgroundColor: c }}
-                  aria-label={`Color ${c}`}
-                  className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
-                    color === c
-                      ? 'border-[#2962FF] scale-110 ring-2 ring-[#2962FF]/40'
-                      : 'border-slate-300 dark:border-slate-600'
-                  }`}
-                />
-              ))}
-            </div>
-            <div className="flex items-center justify-between pt-1 border-t border-slate-200 dark:border-[#262E3D]">
-              <span className="text-[11px] font-mono text-slate-500 dark:text-[#8693A6]">
-                Stroke
-              </span>
-              <div className="flex items-center gap-1">
-                {[1, 2, 3, 4].map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => onChangeLineWidth(w)}
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-mono cursor-pointer ${
-                      lineWidth === w
-                        ? 'bg-[#2962FF] text-white'
-                        : 'text-slate-600 dark:text-[#CBD5E1] hover:bg-slate-100 dark:hover:bg-[#1E2634]'
-                    }`}
-                  >
-                    {w}px
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Quick Delete Selected */}
-      {hasSelection && (
-        <button
-          type="button"
-          onClick={onDeleteSelected}
-          title="Delete selected drawing (Del)"
-          aria-label="Delete selected drawing"
-          className="w-7 h-7 rounded flex items-center justify-center text-[#F23645] hover:bg-[#F23645]/12 cursor-pointer"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-      )}
     </div>
   );
 }

@@ -14,7 +14,7 @@ import type {
 import type { DrawingItem, DrawingPoint } from '../types/drawings';
 import type { CandleBar, InstrumentSpec } from '../types/forex';
 import type { ChartType } from '../types/settings';
-import { clamp, timeToLogical } from './chartMath';
+import { clamp, exactLogicalToCoordinate, timeToLogical } from './chartMath';
 import { drawDrawingsOnCanvas } from './drawingsRenderer';
 
 export interface DrawingsPrimitiveState {
@@ -134,7 +134,7 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
         const projectPoint = (time: number, price: number): { x: number; y: number } | null => {
           const logical = timeToLogical(state.candles, time, state.tfSeconds);
           if (logical === null) return null;
-          const x = timeScale.logicalToCoordinate(logical as Logical);
+          const x = exactLogicalToCoordinate(timeScale, logical);
           const y = series.priceToCoordinate(price);
           if (x === null || y === null) return null;
           return { x, y };

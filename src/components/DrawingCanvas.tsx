@@ -5,15 +5,22 @@ import {
   TIME_AXIS_HEIGHT,
   findNearestCandleIndex,
 } from '../chart/chartMath';
-import type { DrawingItem, DrawingPoint, DrawingToolType } from '../types/drawings';
+import {
+  DEFAULT_FIB_LEVELS,
+  type DrawingItem,
+  type DrawingPoint,
+  type DrawingToolType,
+  type ToolStylePreset,
+} from '../types/drawings';
 import {
   INSTRUMENTS,
   TIMEFRAMES,
   type CandleBar,
   type InstrumentId,
+  type InstrumentSpec,
   type TimeframeId,
 } from '../types/forex';
-import { snapScreenPointToAngle } from '../utils/drawingUtils';
+import { cloneToolStyle, snapScreenPointToAngle } from '../utils/drawingUtils';
 import type { ChartType } from '../types/settings';
 
 interface DrawingCanvasProps {
@@ -33,6 +40,7 @@ interface DrawingCanvasProps {
   onCancelTool: () => void;
   color: string;
   lineWidth: number;
+  toolStyle?: ToolStylePreset;
   magnetEnabled: boolean;
   drawingsLocked: boolean;
   chartType?: ChartType;
@@ -66,10 +74,15 @@ export function DrawingCanvas({
   onCancelTool,
   color,
   lineWidth,
+  toolStyle,
   magnetEnabled,
   drawingsLocked,
   chartType = 'candles',
 }: DrawingCanvasProps) {
+  const resolvedStyle = useMemo<ToolStylePreset>(
+    () => toolStyle ?? { color, lineWidth },
+    [toolStyle, color, lineWidth]
+  );
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
   const [mouseScreen, setMouseScreen] = useState<{ x: number; y: number } | null>(null);
@@ -100,7 +113,7 @@ export function DrawingCanvas({
     shiftKey: boolean;
   } | null>(null);
 
-  const spec = INSTRUMENTS[instrument];
+  const spec: InstrumentSpec = INSTRUMENTS[instrument];
   const tfSeconds = useMemo(
     () => TIMEFRAMES.find((t) => t.id === timeframe)?.seconds ?? 3600,
     [timeframe]
@@ -271,13 +284,12 @@ export function DrawingCanvas({
           id: `drawing_${Date.now()}`,
           type: 'path',
           points: pts,
-          color,
-          lineWidth,
+          ...cloneToolStyle(resolvedStyle),
         });
       }
       setDraftPoints([]);
     },
-    [color, lineWidth, onAddDrawing]
+    [resolvedStyle, onAddDrawing]
   );
 
   // Global mouse move/up for freehand brush drawing
@@ -305,8 +317,7 @@ export function DrawingCanvas({
           id: `drawing_${Date.now()}`,
           type: 'brush',
           points: brushPoints,
-          color,
-          lineWidth,
+          ...cloneToolStyle(resolvedStyle),
         });
       }
       setBrushPoints(null);
@@ -324,8 +335,7 @@ export function DrawingCanvas({
     chartToScreen,
     magnetEnabled,
     onAddDrawing,
-    color,
-    lineWidth,
+    resolvedStyle,
   ]);
 
   // Escape, Enter (finish path), & Delete keyboard handling
@@ -435,8 +445,7 @@ export function DrawingCanvas({
         id: `drawing_${Date.now()}`,
         type: activeTool,
         points: [coords.point],
-        color,
-        lineWidth,
+        ...cloneToolStyle(resolvedStyle),
       });
       return;
     }
@@ -496,8 +505,7 @@ export function DrawingCanvas({
           { time: entry.time + defaultWidth, price: targetPrice },
           { time: entry.time + defaultWidth, price: stopPrice },
         ],
-        color,
-        lineWidth,
+        ...cloneToolStyle(resolvedStyle),
       });
       return;
     }
@@ -520,8 +528,7 @@ export function DrawingCanvas({
         id: `drawing_${Date.now()}`,
         type: activeTool,
         points: [p1, coords.point],
-        color,
-        lineWidth,
+        ...cloneToolStyle(resolvedStyle),
       });
       setDraftPoints([]);
     }
@@ -615,14 +622,17 @@ export function DrawingCanvas({
       setTextPrompt(null);
       return;
     }
+    const style = cloneToolStyle(resolvedStyle);
     onAddDrawing({
       id: `drawing_${Date.now()}`,
       type: textPrompt.mode,
       points: textPrompt.points,
-      color,
-      lineWidth,
+      ...style,
       text: textContent.trim(),
-      showBackground: textPrompt.mode === 'callout',
+      showBackground:
+        style.showBackground !== undefined
+          ? style.showBackground
+          : textPrompt.mode === 'callout',
     });
     setTextPrompt(null);
     setTextContent('');
@@ -691,16 +701,18 @@ export function DrawingCanvas({
                 .map((p) => chartToScreen(p))
                 .filter((p): p is { x: number; y: number } => p !== null);
               if (screenPts.length === 0) return null;
-              const draftColor = resolveStrokeColor(color);
+              const draftColor = resolveStrokeColor(resolvedStyle.color);
+              const draftWidth = resolvedStyle.lineWidth;
+              const draftOpacity = Math.max(0.1, Math.min(1, resolvedStyle.opacity ?? 1));
               const lastPt = screenPts[screenPts.length - 1];
               return (
-                <>
+                <g opacity={draftOpacity}>
                   {screenPts.length >= 2 && (
                     <polyline
                       points={screenPts.map((p) => `${p.x},${p.y}`).join(' ')}
                       fill="none"
                       stroke={draftColor}
-                      strokeWidth={lineWidth}
+                      strokeWidth={draftWidth}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -711,7 +723,7 @@ export function DrawingCanvas({
                     x2={mouseScreen.x}
                     y2={mouseScreen.y}
                     stroke={draftColor}
-                    strokeWidth={lineWidth}
+                    strokeWidth={draftWidth}
                     strokeDasharray="4 4"
                   />
                   {screenPts.map((p, idx) => (
@@ -725,7 +737,7 @@ export function DrawingCanvas({
                       strokeWidth={1.75}
                     />
                   ))}
-                </>
+                </g>
               );
             })()}
 
@@ -736,7 +748,15 @@ export function DrawingCanvas({
             (() => {
               const p1 = chartToScreen(draftPoints[0]);
               if (!p1) return null;
-              const draftColor = resolveStrokeColor(color);
+              const draftColor = resolveStrokeColor(resolvedStyle.color);
+              const draftWidth = resolvedStyle.lineWidth;
+              const draftOpacity = Math.max(0.1, Math.min(1, resolvedStyle.opacity ?? 1));
+              const draftDash =
+                resolvedStyle.lineStyle === 'dotted'
+                  ? '2 3'
+                  : resolvedStyle.lineStyle === 'dashed'
+                  ? '6 4'
+                  : '4 4';
 
               if (
                 activeTool === 'trendline' ||
@@ -758,27 +778,26 @@ export function DrawingCanvas({
                 if (len > 0.5) {
                   const ux = dx / len;
                   const uy = dy / len;
-                  if (activeTool === 'extended') {
+                  if (resolvedStyle.extendLeft || activeTool === 'extended') {
                     startX = p1.x - ux * 3000;
                     startY = p1.y - uy * 3000;
-                    endX = p1.x + ux * 3000;
-                    endY = p1.y + uy * 3000;
-                  } else if (activeTool === 'ray') {
+                  }
+                  if (resolvedStyle.extendRight || activeTool === 'ray' || activeTool === 'extended') {
                     endX = p1.x + ux * 3000;
                     endY = p1.y + uy * 3000;
                   }
                 }
                 const angleDeg = ((-Math.atan2(dy, dx) * 180) / Math.PI).toFixed(1);
                 return (
-                  <>
+                  <g opacity={draftOpacity}>
                     <line
                       x1={startX}
                       y1={startY}
                       x2={endX}
                       y2={endY}
                       stroke={draftColor}
-                      strokeWidth={lineWidth}
-                      strokeDasharray="4 4"
+                      strokeWidth={draftWidth}
+                      strokeDasharray={draftDash}
                     />
                     {activeTool === 'trend_angle' && len > 6 && (
                       <>
@@ -811,47 +830,82 @@ export function DrawingCanvas({
                         mouseScreen.x,
                         mouseScreen.y,
                         draftColor,
-                        lineWidth
+                        draftWidth
                       )}
-                  </>
+                  </g>
                 );
               }
 
               if (activeTool === 'rectangle') {
+                const rx = Math.min(p1.x, mouseScreen.x);
+                const ry = Math.min(p1.y, mouseScreen.y);
+                const rw = Math.abs(mouseScreen.x - p1.x);
+                const rh = Math.abs(mouseScreen.y - p1.y);
+                const fillOp = (resolvedStyle.fillOpacity ?? 0.14) * draftOpacity;
                 return (
-                  <rect
-                    x={Math.min(p1.x, mouseScreen.x)}
-                    y={Math.min(p1.y, mouseScreen.y)}
-                    width={Math.abs(mouseScreen.x - p1.x)}
-                    height={Math.abs(mouseScreen.y - p1.y)}
-                    fill={draftColor}
-                    fillOpacity={0.14}
-                    stroke={draftColor}
-                    strokeWidth={lineWidth}
-                    strokeDasharray="4 4"
-                  />
+                  <g>
+                    <rect
+                      x={rx}
+                      y={ry}
+                      width={rw}
+                      height={rh}
+                      fill={draftColor}
+                      fillOpacity={fillOp}
+                      stroke={draftColor}
+                      strokeOpacity={draftOpacity}
+                      strokeWidth={draftWidth}
+                      strokeDasharray={draftDash}
+                    />
+                    {resolvedStyle.showMidline && (
+                      <line
+                        x1={rx}
+                        y1={ry + rh / 2}
+                        x2={rx + rw}
+                        y2={ry + rh / 2}
+                        stroke={draftColor}
+                        strokeOpacity={draftOpacity}
+                        strokeWidth={Math.max(1, draftWidth * 0.75)}
+                        strokeDasharray="4 4"
+                      />
+                    )}
+                  </g>
                 );
               }
 
               if (activeTool === 'fib') {
-                const x1 = Math.min(p1.x, mouseScreen.x);
-                const x2 = Math.max(p1.x, mouseScreen.x);
-                const dy = mouseScreen.y - p1.y;
+                const x1 = resolvedStyle.extendLeft ? 0 : Math.min(p1.x, mouseScreen.x);
+                const x2 = resolvedStyle.extendRight
+                  ? 4000
+                  : Math.max(p1.x, mouseScreen.x, x1 + 36);
+                const dy = p1.y - mouseScreen.y;
+                const levels = (resolvedStyle.fibLevels ?? DEFAULT_FIB_LEVELS).filter(
+                  (l) => l.enabled
+                );
                 return (
-                  <>
-                    {[0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map((lvl) => (
+                  <g opacity={draftOpacity}>
+                    <line
+                      x1={p1.x}
+                      y1={p1.y}
+                      x2={mouseScreen.x}
+                      y2={mouseScreen.y}
+                      stroke={draftColor}
+                      strokeOpacity={0.6}
+                      strokeWidth={1}
+                      strokeDasharray="4 4"
+                    />
+                    {levels.map((cfg) => (
                       <line
-                        key={lvl}
+                        key={cfg.level}
                         x1={x1}
-                        y1={p1.y + dy * lvl}
+                        y1={mouseScreen.y + dy * cfg.level}
                         x2={x2}
-                        y2={p1.y + dy * lvl}
-                        stroke={draftColor}
-                        strokeWidth={1}
+                        y2={mouseScreen.y + dy * cfg.level}
+                        stroke={cfg.color ? resolveStrokeColor(cfg.color) : draftColor}
+                        strokeWidth={draftWidth >= 2 ? 1.25 : 1}
                         strokeDasharray="3 3"
                       />
                     ))}
-                  </>
+                  </g>
                 );
               }
 
@@ -870,8 +924,9 @@ export function DrawingCanvas({
                 <polyline
                   points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
                   fill="none"
-                  stroke={resolveStrokeColor(color)}
-                  strokeWidth={lineWidth}
+                  stroke={resolveStrokeColor(resolvedStyle.color)}
+                  strokeOpacity={Math.max(0.1, Math.min(1, resolvedStyle.opacity ?? 1))}
+                  strokeWidth={resolvedStyle.lineWidth}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />

@@ -396,7 +396,7 @@ export function drawDrawingsOnCanvas({
       const dy = s2.y - s1.y;
       const len = Math.hypot(dx, dy);
 
-      if (len > 0.5) {
+      if (len > 1e-6) {
         const ux = dx / len;
         const uy = dy / len;
         if (rawItem.extendLeft || rawItem.type === 'extended') {
@@ -499,7 +499,7 @@ export function drawDrawingsOnCanvas({
       const rx = rawItem.extendLeft ? 0 : Math.min(s1.x, s2.x);
       const rightEdge = rawItem.extendRight ? plotWidth : Math.max(s1.x, s2.x);
       const ry = Math.min(s1.y, s2.y);
-      const rw = Math.max(1, rightEdge - rx);
+      const rw = Math.max(2, rightEdge - rx);
       const rh = Math.abs(s2.y - s1.y);
       const fillAlpha = (rawItem.fillOpacity ?? 0.14) * baseAlpha;
 
@@ -525,16 +525,22 @@ export function drawDrawingsOnCanvas({
       }
 
       if (showHandles) {
+        const spanW = Math.abs(s2.x - s1.x);
+        const spanH = Math.abs(s2.y - s1.y);
         const midX = (s1.x + s2.x) * 0.5;
         const midY = (s1.y + s2.y) * 0.5;
         drawAnchorHandle(ctx, s1.x, s1.y, color, rawItem.locked);
         drawAnchorHandle(ctx, s2.x, s1.y, color, rawItem.locked);
         drawAnchorHandle(ctx, s2.x, s2.y, color, rawItem.locked);
         drawAnchorHandle(ctx, s1.x, s2.y, color, rawItem.locked);
-        drawAnchorHandle(ctx, midX, s1.y, color, rawItem.locked);
-        drawAnchorHandle(ctx, s2.x, midY, color, rawItem.locked);
-        drawAnchorHandle(ctx, midX, s2.y, color, rawItem.locked);
-        drawAnchorHandle(ctx, s1.x, midY, color, rawItem.locked);
+        if (spanW >= 18) {
+          drawAnchorHandle(ctx, midX, s1.y, color, rawItem.locked);
+          drawAnchorHandle(ctx, midX, s2.y, color, rawItem.locked);
+        }
+        if (spanH >= 18) {
+          drawAnchorHandle(ctx, s2.x, midY, color, rawItem.locked);
+          drawAnchorHandle(ctx, s1.x, midY, color, rawItem.locked);
+        }
       }
       ctx.restore();
       continue;
@@ -542,9 +548,9 @@ export function drawDrawingsOnCanvas({
 
     if (rawItem.type === 'fib') {
       const x1 = rawItem.extendLeft ? 0 : Math.min(s1.x, s2.x);
-      const x2 = rawItem.extendRight ? plotWidth : Math.max(s1.x, s2.x);
-      const dy = s2.y - s1.y;
-      const dp = points[1].price - points[0].price;
+      const x2 = rawItem.extendRight ? plotWidth : Math.max(s1.x, s2.x, x1 + 36);
+      const dy = s1.y - s2.y;
+      const dp = points[0].price - points[1].price;
       const levels = (rawItem.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
 
       ctx.save();
@@ -560,8 +566,8 @@ export function drawDrawingsOnCanvas({
 
       if (rawItem.fibShowBg !== false && levels.length >= 2) {
         for (let i = 0; i < levels.length - 1; i++) {
-          const yA = s1.y + dy * levels[i].level;
-          const yB = s1.y + dy * levels[i + 1].level;
+          const yA = s2.y + dy * levels[i].level;
+          const yB = s2.y + dy * levels[i + 1].level;
           const bandColor = levels[i].color ?? color;
           ctx.save();
           ctx.fillStyle = bandColor;
@@ -577,8 +583,8 @@ export function drawDrawingsOnCanvas({
 
       for (const cfg of levels) {
         const lvlColor = cfg.color ? resolveColor(cfg.color, theme) : color;
-        const ly = s1.y + dy * cfg.level;
-        const levelPrice = points[0].price + dp * cfg.level;
+        const ly = s2.y + dy * cfg.level;
+        const levelPrice = points[1].price + dp * cfg.level;
         ctx.strokeStyle = lvlColor;
         ctx.fillStyle = lvlColor;
         ctx.lineWidth = rawItem.lineWidth >= 2 ? 1.25 : 1;
@@ -666,9 +672,10 @@ export function drawDrawingsOnCanvas({
       ctx.fillText(badgeLabel, leftX + 12, s1.y + 3);
 
       if (showHandles) {
+        const handleRightX = Math.max(s2.x, leftX + boxW);
         drawAnchorHandle(ctx, s1.x, s1.y, '#E6ECF5', rawItem.locked);
-        drawAnchorHandle(ctx, s2.x, s2.y, '#089981', rawItem.locked);
-        drawAnchorHandle(ctx, s3.x, s3.y, '#F23645', rawItem.locked);
+        drawAnchorHandle(ctx, handleRightX, s2.y, '#089981', rawItem.locked);
+        drawAnchorHandle(ctx, handleRightX, s3.y, '#F23645', rawItem.locked);
       }
       ctx.restore();
       continue;

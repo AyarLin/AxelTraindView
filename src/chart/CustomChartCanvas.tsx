@@ -46,9 +46,11 @@ import {
   PRICE_AXIS_WIDTH,
   TIME_AXIS_HEIGHT,
   clamp,
+  exactLogicalToCoordinate,
   findNearestCandleIndex,
   formatCrosshairTimeLabel,
   logicalToTime,
+  logicalToTimeExact,
   timeToLogical,
 } from './chartMath';
 import { hitTestAnchorHandles, hitTestDrawings, hitTestDrawingsInRect } from './drawingHitTest';
@@ -169,12 +171,15 @@ type DrawingDragMode =
       kind: 'move';
       id: string;
       fromAnchorHandle?: boolean;
-      startPoint: DrawingPoint;
+      startLogical: number;
+      startPrice: number;
+      origLogicals: number[];
       origPoints: DrawingPoint[];
       currentPoints: DrawingPoint[];
       cloneTemplate?: DrawingItem;
       multiItems?: Array<{
         id: string;
+        origLogicals: number[];
         origPoints: DrawingPoint[];
         currentPoints: DrawingPoint[];
       }>;
@@ -376,7 +381,13 @@ export function CustomChartCanvas({
     null
   );
   const needsInitialResetRef = useRef<boolean>(true);
-  const pendingTimeframeRestoreRef = useRef<{ scrollPos: number; barSpacing: number } | null>(null);
+  const renderedTfSecondsRef = useRef<number>(tfSeconds);
+  const pendingTimeframeRestoreRef = useRef<{
+    scrollPos: number;
+    barSpacing: number;
+    anchorTime: number | null;
+    visibleBars: number | null;
+  } | null>(null);
   const prevRightMarginRef = useRef<number>(settings.rightMarginBars);
 
   const setCursor = useCallback((cursor: string) => {
@@ -434,15 +445,28 @@ export function CustomChartCanvas({
       const series = getMainSeries();
       const list = candlesRef.current;
       if (!chart || !series || list.length === 0) return null;
-      const logical = timeToLogical(list, pt.time, propsRef.current.tfSeconds);
+      const logical = timeToLogical(list, pt.time, renderedTfSecondsRef.current);
       if (logical === null) return null;
-      const x = chart.timeScale().logicalToCoordinate(logical as Logical);
+      const x = exactLogicalToCoordinate(chart.timeScale(), logical);
       const y = series.priceToCoordinate(pt.price);
       if (x === null || y === null) return null;
       return { x, y };
     },
     [getMainSeries]
   );
+
+  const coordinateToExactLogical = useCallback((x: number): number | null => {
+    const chart = chartRef.current;
+    if (!chart) return null;
+    const ts = chart.timeScale();
+    const x0 = ts.logicalToCoordinate(0 as Logical);
+    const x1 = ts.logicalToCoordinate(1 as Logical);
+    if (x0 !== null && x1 !== null && Math.abs(x1 - x0) > 1e-6) {
+      return (x - x0) / (x1 - x0);
+    }
+    const fallback = ts.coordinateToLogical(x);
+    return fallback === null ? null : Number(fallback);
+  }, []);
 
   const plotXYToChartPoint = useCallback(
     (x: number, y: number, applyMagnet: boolean): DrawingPoint | null => {
@@ -452,9 +476,9 @@ export function CustomChartCanvas({
       if (!chart || !series || list.length === 0) return null;
 
       const timeScale = chart.timeScale();
-      const logical = timeScale.coordinateToLogical(x);
+      const logical = coordinateToExactLogical(x);
       if (logical === null) return null;
-      const time = logicalToTime(list, logical, propsRef.current.tfSeconds);
+      const time = logicalToTime(list, logical, renderedTfSecondsRef.current);
       if (time === null) return null;
 
       const rawPrice = series.coordinateToPrice(y);
@@ -465,9 +489,9 @@ export function CustomChartCanvas({
       if (applyMagnet) {
         const idx = findNearestCandleIndex(list, time);
         const bar = list[idx];
-        const barLogical = timeToLogical(list, bar.time, propsRef.current.tfSeconds);
+        const barLogical = timeToLogical(list, bar.time, renderedTfSecondsRef.current);
         if (barLogical !== null) {
-          const barX = timeScale.logicalToCoordinate(barLogical as Logical);
+          const barX = exactLogicalToCoordinate(timeScale, barLogical);
           if (barX !== null && Math.abs(barX - x) < 28) {
             const candidates =
               propsRef.current.settings.chartType === 'line'
@@ -497,7 +521,7 @@ export function CustomChartCanvas({
 
       return { time: finalTime, price };
     },
-    [getMainSeries]
+    [coordinateToExactLogical, getMainSeries]
   );
 
   // Initialize TradingView Lightweight Charts instance once
@@ -584,7 +608,7 @@ export function CustomChartCanvas({
           if (typeof time !== 'number') return '';
           return formatCrosshairTimeLabel(
             time,
-            propsRef.current.tfSeconds,
+            renderedTfSecondsRef.current,
             propsRef.current.settings.timezone
           );
         },
@@ -911,10 +935,16 @@ export function CustomChartCanvas({
             pt
           );
         } else {
-          const dt = pt.time - drag.startPoint.time;
-          const dp = pt.price - drag.startPoint.price;
-          drag.currentPoints = drag.origPoints.map((p) => ({
-            time: p.time + dt,
+          const list = candlesRef.current;
+          const tf = renderedTfSecondsRef.current;
+          const ptLogical = timeToLogical(list, pt.time, tf);
+          const dLogical =
+            ptLogical !== null
+              ? ptLogical - drag.startLogical
+              : (coordinateToExactLogical(pointer.x) ?? drag.startLogical) - drag.startLogical;
+          const dp = pt.price - drag.startPrice;
+          drag.currentPoints = drag.origPoints.map((p, idx) => ({
+            time: logicalToTimeExact(list, drag.origLogicals[idx] + dLogical, tf) ?? p.time,
             price: p.price + dp,
           }));
         }
@@ -923,7 +953,7 @@ export function CustomChartCanvas({
         });
       }
     }
-  }, [magnetEnabled, plotXYToChartPoint]);
+  }, [coordinateToExactLogical, magnetEnabled, plotXYToChartPoint]);
 
   // Re-color volume bars smoothly if user customizes volume colors in Settings
   useEffect(() => {
@@ -1026,6 +1056,10 @@ export function CustomChartCanvas({
         : selectedDrawingId
         ? [selectedDrawingId]
         : EMPTY_IDS;
+    const matchedTfSeconds =
+      prevCandlesObjRef.current && orderedCandles === prevCandlesObjRef.current
+        ? renderedTfSecondsRef.current
+        : tfSeconds;
     primitiveRef.current?.setState({
       drawings,
       selectedId: effectiveIds[0] ?? null,
@@ -1035,7 +1069,7 @@ export function CustomChartCanvas({
       drawingsHidden,
       theme,
       candles: orderedCandles,
-      tfSeconds,
+      tfSeconds: matchedTfSeconds,
       spec,
       showHighLowLines: settings.showHighLowLines,
       showCountdown: settings.showCountdown,
@@ -1086,6 +1120,7 @@ export function CustomChartCanvas({
       needsInitialResetRef.current = true;
       prevBarsMetaRef.current = null;
       prevCandlesObjRef.current = orderedCandles;
+      renderedTfSecondsRef.current = tfSeconds;
 
       if (orderedCandles.length === 0) {
         candleSeries.setData([]);
@@ -1096,9 +1131,27 @@ export function CustomChartCanvas({
       }
     } else if (timeframeChanged) {
       if (!pendingTimeframeRestoreRef.current && prevBarsMetaRef.current !== null) {
+        const scrollPos = chart.timeScale().scrollPosition();
+        const barSpacing = chart.timeScale().options().barSpacing;
+        let anchorTime: number | null = null;
+        let visibleBars: number | null = null;
+        if (scrollPos < -1 && prevCandlesObjRef.current && prevCandlesObjRef.current.length > 0) {
+          const visRange = chart.timeScale().getVisibleLogicalRange();
+          if (visRange && visRange.to > visRange.from) {
+            const midLogical = (visRange.from + visRange.to) / 2;
+            anchorTime = logicalToTime(
+              prevCandlesObjRef.current,
+              midLogical,
+              renderedTfSecondsRef.current
+            );
+            visibleBars = visRange.to - visRange.from;
+          }
+        }
         pendingTimeframeRestoreRef.current = {
-          scrollPos: chart.timeScale().scrollPosition(),
-          barSpacing: chart.timeScale().options().barSpacing,
+          scrollPos,
+          barSpacing,
+          anchorTime,
+          visibleBars,
         };
       }
       lastSeriesKeyRef.current = { instrument, timeframe };
@@ -1239,12 +1292,31 @@ export function CustomChartCanvas({
     lineSeries.setData(lData);
     volumeSeries.setData(vData);
     prevBarsMetaRef.current = { firstTime, lastTime, length: len };
+    renderedTfSecondsRef.current = tfSeconds;
+    primitiveRef.current?.setState({ candles: orderedCandles, tfSeconds });
 
     if (pendingTimeframeRestoreRef.current) {
       const restore = pendingTimeframeRestoreRef.current;
       pendingTimeframeRestoreRef.current = null;
       chart.timeScale().applyOptions({ barSpacing: restore.barSpacing });
-      chart.timeScale().scrollToPosition(restore.scrollPos, false);
+      const centerLogical =
+        restore.scrollPos < -1 && restore.anchorTime !== null && restore.visibleBars
+          ? timeToLogical(orderedCandles, restore.anchorTime, tfSeconds)
+          : null;
+      if (
+        centerLogical !== null &&
+        Number.isFinite(centerLogical) &&
+        restore.visibleBars &&
+        restore.visibleBars > 0
+      ) {
+        const half = restore.visibleBars / 2;
+        const maxRight = orderedCandles.length - 1 + propsRef.current.settings.rightMarginBars;
+        const clampedTo = Math.min(maxRight, centerLogical + half);
+        const from = Math.max(-10, clampedTo - restore.visibleBars);
+        chart.timeScale().setVisibleLogicalRange({ from, to: from + restore.visibleBars });
+      } else {
+        chart.timeScale().scrollToPosition(restore.scrollPos, false);
+      }
       chart.priceScale('right').setAutoScale(true);
     } else if (needsInitialResetRef.current) {
       needsInitialResetRef.current = false;
@@ -1272,17 +1344,17 @@ export function CustomChartCanvas({
         const chart = chartRef.current;
         const list = candlesRef.current;
         if (!chart || list.length === 0) return null;
-        const logical = timeToLogical(list, time, propsRef.current.tfSeconds);
+        const logical = timeToLogical(list, time, renderedTfSecondsRef.current);
         if (logical === null) return null;
-        return chart.timeScale().logicalToCoordinate(logical as Logical);
+        return exactLogicalToCoordinate(chart.timeScale(), logical);
       },
       coordinateToTime: (x: number) => {
         const chart = chartRef.current;
         const list = candlesRef.current;
         if (!chart || list.length === 0) return null;
-        const logical = chart.timeScale().coordinateToLogical(x);
+        const logical = coordinateToExactLogical(x);
         if (logical === null) return null;
-        return logicalToTime(list, logical, propsRef.current.tfSeconds);
+        return logicalToTime(list, logical, renderedTfSecondsRef.current);
       },
       priceToCoordinate: (price: number) => {
         const series = getMainSeries();
@@ -1392,7 +1464,7 @@ export function CustomChartCanvas({
           drawingsHidden: propsRef.current.drawingsHidden,
           drawingsLocked: propsRef.current.drawingsLocked,
           candles: candlesRef.current,
-          tfSeconds: propsRef.current.tfSeconds,
+          tfSeconds: renderedTfSecondsRef.current,
           plotWidth: pane.width,
           plotHeight: pane.height,
           barSpacing: 7,
@@ -1404,7 +1476,7 @@ export function CustomChartCanvas({
         return hit ? hit.item : null;
       },
     }),
-    [getMainSeries, getPlotSize, notifyViewportListeners, projectPoint]
+    [coordinateToExactLogical, getMainSeries, getPlotSize, notifyViewportListeners, projectPoint]
   );
 
   // Zero-lag drawing selection, Ctrl+drag marquee box, anchor resize, body move, and empty-plot click-to-unselect
@@ -1457,7 +1529,7 @@ export function CustomChartCanvas({
         drawingsHidden: propsRef.current.drawingsHidden,
         drawingsLocked: propsRef.current.drawingsLocked,
         candles: candlesRef.current,
-        tfSeconds: propsRef.current.tfSeconds,
+        tfSeconds: renderedTfSecondsRef.current,
         plotWidth: pane.width,
         plotHeight: pane.height,
         barSpacing: 7,
@@ -1481,17 +1553,23 @@ export function CustomChartCanvas({
                 propsRef.current.onSelectDrawing?.(item.id);
               }
             }
-            const startPoint = plotXYToChartPoint(x, y, false);
+            const startLogical = coordinateToExactLogical(x);
+            const startPriceRaw = getMainSeries()?.coordinateToPrice(y);
             lastDragPointerRef.current = { x, y, shiftKey: e.shiftKey };
             if (
               (item.type === 'text' || item.type === 'horizontal' || item.type === 'vertical') &&
-              startPoint
+              startLogical !== null &&
+              startPriceRaw !== null
             ) {
+              const list = candlesRef.current;
+              const tf = renderedTfSecondsRef.current;
               drawingDragRef.current = {
                 kind: 'move',
                 id: item.id,
                 fromAnchorHandle: true,
-                startPoint,
+                startLogical,
+                startPrice: Number(startPriceRaw),
+                origLogicals: item.points.map((p) => timeToLogical(list, p.time, tf) ?? startLogical),
                 origPoints: item.points,
                 currentPoints: item.points,
               };
@@ -1552,8 +1630,15 @@ export function CustomChartCanvas({
           }
 
           if (!propsRef.current.drawingsLocked && !itemHit.item.locked) {
-            const startPoint = plotXYToChartPoint(x, y, false);
-            if (startPoint) {
+            const startLogical = coordinateToExactLogical(x);
+            const startPriceRaw = getMainSeries()?.coordinateToPrice(y);
+            if (startLogical !== null && startPriceRaw !== null) {
+              const startPrice = Number(startPriceRaw);
+              const list = candlesRef.current;
+              const tf = renderedTfSecondsRef.current;
+              const toLogicals = (pts: DrawingPoint[]) =>
+                pts.map((p) => timeToLogical(list, p.time, tf) ?? startLogical);
+
               if (e.altKey) {
                 const clonedItem: DrawingItem = {
                   ...itemHit.item,
@@ -1563,7 +1648,9 @@ export function CustomChartCanvas({
                 drawingDragRef.current = {
                   kind: 'move',
                   id: clonedItem.id,
-                  startPoint,
+                  startLogical,
+                  startPrice,
+                  origLogicals: toLogicals(itemHit.item.points),
                   origPoints: itemHit.item.points,
                   currentPoints: clonedItem.points,
                   cloneTemplate: clonedItem,
@@ -1574,13 +1661,16 @@ export function CustomChartCanvas({
                   .filter((d) => groupMoveIds.includes(d.id) && !d.locked && !d.hidden)
                   .map((d) => ({
                     id: d.id,
+                    origLogicals: toLogicals(d.points),
                     origPoints: d.points,
                     currentPoints: d.points,
                   }));
                 drawingDragRef.current = {
                   kind: 'move',
                   id: itemHit.item.id,
-                  startPoint,
+                  startLogical,
+                  startPrice,
+                  origLogicals: toLogicals(itemHit.item.points),
                   origPoints: itemHit.item.points,
                   currentPoints: itemHit.item.points,
                   multiItems: movableItems.length > 1 ? movableItems : undefined,
@@ -1589,7 +1679,9 @@ export function CustomChartCanvas({
                 drawingDragRef.current = {
                   kind: 'move',
                   id: itemHit.item.id,
-                  startPoint,
+                  startLogical,
+                  startPrice,
+                  origLogicals: toLogicals(itemHit.item.points),
                   origPoints: itemHit.item.points,
                   currentPoints: itemHit.item.points,
                 };
@@ -1630,7 +1722,7 @@ export function CustomChartCanvas({
         drawingsHidden: propsRef.current.drawingsHidden,
         drawingsLocked: propsRef.current.drawingsLocked,
         candles: candlesRef.current,
-        tfSeconds: propsRef.current.tfSeconds,
+        tfSeconds: renderedTfSecondsRef.current,
         plotWidth: pane.width,
         plotHeight: pane.height,
         barSpacing: 7,
@@ -1676,7 +1768,7 @@ export function CustomChartCanvas({
               drawingsHidden: propsRef.current.drawingsHidden,
               drawingsLocked: propsRef.current.drawingsLocked,
               candles: candlesRef.current,
-              tfSeconds: propsRef.current.tfSeconds,
+              tfSeconds: renderedTfSecondsRef.current,
               plotWidth: pane.width,
               plotHeight: pane.height,
               barSpacing: 7,
@@ -1730,40 +1822,60 @@ export function CustomChartCanvas({
 
         lastDragPointerRef.current = { x, y, shiftKey: e.shiftKey };
 
-        const pt = plotXYToChartPoint(
-          x,
-          y,
-          (drag.kind === 'handle' || Boolean(drag.fromAnchorHandle)) &&
-            !e.shiftKey &&
-            propsRef.current.magnetEnabled
-        );
-        if (!pt) return;
-
         if (drag.kind === 'handle') {
+          const pt = plotXYToChartPoint(
+            x,
+            y,
+            !e.shiftKey && propsRef.current.magnetEnabled
+          );
+          if (!pt) return;
           drag.currentPoints = applyHandlePointDrag(
             drag.type,
             drag.origPoints,
             drag.pointIndex,
             pt
           );
-        } else if (drag.multiItems) {
-          const dt = pt.time - drag.startPoint.time;
-          const dp = pt.price - drag.startPoint.price;
-          const overridePointsMap: Record<string, DrawingPoint[]> = {};
-          for (const itemState of drag.multiItems) {
-            itemState.currentPoints = itemState.origPoints.map((p) => ({
-              time: p.time + dt,
-              price: p.price + dp,
-            }));
-            overridePointsMap[itemState.id] = itemState.currentPoints;
-          }
-          primitiveRef.current?.setState({ overridePointsMap });
-          return;
         } else {
-          const dt = pt.time - drag.startPoint.time;
-          const dp = pt.price - drag.startPoint.price;
-          drag.currentPoints = drag.origPoints.map((p) => ({
-            time: p.time + dt,
+          const list = candlesRef.current;
+          const tf = renderedTfSecondsRef.current;
+          const applyMoveMagnet =
+            Boolean(drag.fromAnchorHandle) &&
+            !e.shiftKey &&
+            propsRef.current.magnetEnabled;
+
+          let currLogical = coordinateToExactLogical(x);
+          const rawPrice = getMainSeries()?.coordinateToPrice(y);
+          if (currLogical === null || rawPrice === null || rawPrice === undefined) return;
+          let currPrice = Number(rawPrice);
+
+          if (applyMoveMagnet) {
+            const snappedPt = plotXYToChartPoint(x, y, true);
+            if (snappedPt) {
+              const snappedLog = timeToLogical(list, snappedPt.time, tf);
+              if (snappedLog !== null) currLogical = snappedLog;
+              currPrice = snappedPt.price;
+            }
+          }
+
+          const dLogical = currLogical - drag.startLogical;
+          const dp = currPrice - drag.startPrice;
+
+          if (drag.multiItems) {
+            const overridePointsMap: Record<string, DrawingPoint[]> = {};
+            for (const itemState of drag.multiItems) {
+              itemState.currentPoints = itemState.origPoints.map((p, idx) => ({
+                time:
+                  logicalToTimeExact(list, itemState.origLogicals[idx] + dLogical, tf) ?? p.time,
+                price: p.price + dp,
+              }));
+              overridePointsMap[itemState.id] = itemState.currentPoints;
+            }
+            primitiveRef.current?.setState({ overridePointsMap });
+            return;
+          }
+
+          drag.currentPoints = drag.origPoints.map((p, idx) => ({
+            time: logicalToTimeExact(list, drag.origLogicals[idx] + dLogical, tf) ?? p.time,
             price: p.price + dp,
           }));
         }
@@ -1815,7 +1927,7 @@ export function CustomChartCanvas({
         drawingsHidden: propsRef.current.drawingsHidden,
         drawingsLocked: propsRef.current.drawingsLocked,
         candles: candlesRef.current,
-        tfSeconds: propsRef.current.tfSeconds,
+        tfSeconds: renderedTfSecondsRef.current,
         plotWidth: pane.width,
         plotHeight: pane.height,
         barSpacing: 7,
@@ -1857,7 +1969,7 @@ export function CustomChartCanvas({
           drawingsHidden: propsRef.current.drawingsHidden,
           drawingsLocked: propsRef.current.drawingsLocked,
           candles: candlesRef.current,
-          tfSeconds: propsRef.current.tfSeconds,
+          tfSeconds: renderedTfSecondsRef.current,
           plotWidth: pane.width,
           plotHeight: pane.height,
           barSpacing: 7,
@@ -1976,7 +2088,7 @@ export function CustomChartCanvas({
           drawingsHidden: propsRef.current.drawingsHidden,
           drawingsLocked: propsRef.current.drawingsLocked,
           candles: candlesRef.current,
-          tfSeconds: propsRef.current.tfSeconds,
+          tfSeconds: renderedTfSecondsRef.current,
           plotWidth: pane.width,
           plotHeight: pane.height,
           barSpacing: 7,
@@ -2013,7 +2125,7 @@ export function CustomChartCanvas({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [getPlotSize, plotXYToChartPoint, projectPoint, setCursor]);
+  }, [coordinateToExactLogical, getMainSeries, getPlotSize, plotXYToChartPoint, projectPoint, setCursor]);
 
   return (
     <div

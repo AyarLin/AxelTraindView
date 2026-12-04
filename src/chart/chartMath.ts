@@ -1,3 +1,4 @@
+import type { Logical } from 'lightweight-charts';
 import type { CandleBar } from '../types/forex';
 
 export const PRICE_AXIS_WIDTH = 74;
@@ -39,12 +40,13 @@ export function timeToLogical(
   const first = candles[0];
   const last = candles[candles.length - 1];
   const lastIdx = candles.length - 1;
+  const safeTf = Math.max(1, tfSeconds);
 
   if (time <= first.time) {
-    return (time - first.time) / tfSeconds;
+    return (time - first.time) / safeTf;
   }
   if (time >= last.time) {
-    return lastIdx + (time - last.time) / tfSeconds;
+    return lastIdx + (time - last.time) / safeTf;
   }
 
   let lo = 0;
@@ -59,8 +61,17 @@ export function timeToLogical(
   const rightIdx = Math.min(lastIdx, lo);
   const t1 = candles[leftIdx].time;
   const t2 = candles[rightIdx].time;
-  if (t2 === t1) return leftIdx;
-  return leftIdx + (time - t1) / (t2 - t1);
+  if (t2 <= t1) return leftIdx;
+
+  if (t2 - t1 <= safeTf * 1.05) {
+    return leftIdx + (time - t1) / (t2 - t1);
+  }
+  // Weekend / session gap between barEnd and t2
+  const barEnd = t1 + safeTf;
+  if (time <= barEnd) {
+    return leftIdx + 0.85 * ((time - t1) / safeTf);
+  }
+  return leftIdx + 0.85 + 0.15 * ((time - barEnd) / Math.max(1, t2 - barEnd));
 }
 
 export function logicalToTime(
@@ -78,6 +89,55 @@ export function logicalToTime(
   }
   const idx = Math.max(0, Math.min(lastIdx, Math.round(logical)));
   return candles[idx].time;
+}
+
+export function logicalToTimeExact(
+  candles: CandleBar[],
+  logical: number,
+  tfSeconds: number
+): number | null {
+  if (candles.length === 0) return null;
+  const lastIdx = candles.length - 1;
+  const safeTf = Math.max(1, tfSeconds);
+
+  if (logical <= 0) {
+    return Math.round(candles[0].time + logical * safeTf);
+  }
+  if (logical >= lastIdx) {
+    return Math.round(candles[lastIdx].time + (logical - lastIdx) * safeTf);
+  }
+
+  const leftIdx = Math.floor(logical);
+  const rightIdx = Math.min(lastIdx, leftIdx + 1);
+  const frac = logical - leftIdx;
+  const t1 = candles[leftIdx].time;
+  const t2 = candles[rightIdx].time;
+  if (t2 <= t1) return t1;
+
+  if (t2 - t1 <= safeTf * 1.05) {
+    return Math.round(t1 + frac * (t2 - t1));
+  }
+  const barEnd = t1 + safeTf;
+  if (frac <= 0.85) {
+    return Math.round(t1 + (frac / 0.85) * safeTf);
+  }
+  return Math.round(barEnd + ((frac - 0.85) / 0.15) * (t2 - barEnd));
+}
+
+export function exactLogicalToCoordinate(
+  timeScale: { logicalToCoordinate: (logical: Logical) => number | null },
+  logical: number
+): number | null {
+  if (!Number.isFinite(logical)) return null;
+  const rawBase = Math.floor(logical);
+  const base = rawBase === 0 ? 0 : rawBase;
+  const frac = logical - base;
+  const xBase = timeScale.logicalToCoordinate(base as Logical);
+  if (xBase === null) return null;
+  if (frac === 0) return xBase;
+  const xNext = timeScale.logicalToCoordinate((base + 1) as Logical);
+  if (xNext === null) return xBase;
+  return xBase + frac * (xNext - xBase);
 }
 
 export function logicalToX(

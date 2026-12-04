@@ -52,7 +52,7 @@ interface DrawingToolbarProps {
   drawingCount: number;
 }
 
-type GroupMenu = 'lines' | 'shapes' | 'annotations' | 'positions' | null;
+type GroupMenu = 'lines' | 'fib' | 'shapes' | 'annotations' | 'positions' | null;
 
 interface ToolOption {
   id: DrawingToolType;
@@ -417,18 +417,36 @@ export function DrawingToolbar({
           </div>
 
           {/* 3. Fibonacci Retracement */}
-          <button
-            type="button"
-            onClick={() => {
-              onSelectTool('fib');
-              setOpenMenu(null);
-            }}
-            title="Fib Retracement"
-            aria-label="Fib Retracement"
-            className={`${btnBase} ${activeTool === 'fib' ? btnActive : btnInactive}`}
-          >
-            <SlidersHorizontal className="w-[18px] h-[18px]" strokeWidth={1.6} />
-          </button>
+          <div className="relative flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTool('fib');
+                setOpenMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                toggleMenu('fib', e.currentTarget);
+              }}
+              title="Fib Retracement"
+              aria-label="Fib Retracement"
+              className={`${btnBase} ${activeTool === 'fib' ? btnActive : btnInactive}`}
+            >
+              <SlidersHorizontal className="w-[18px] h-[18px]" strokeWidth={1.6} />
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleMenu('fib', e.currentTarget.parentElement);
+                }}
+                aria-label="More Fib tools"
+                className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              >
+                <ChevronRight className="w-2.5 h-2.5 rotate-45" />
+              </span>
+            </button>
+          </div>
 
           {/* 4. Shapes & Paths Group (Rectangle, Arrow, Path, Brush) */}
           <div className="relative flex items-center justify-center">
@@ -717,6 +735,12 @@ export function DrawingToolbar({
 
       {/* Floating Group Dropdowns (rendered outside overflow-y-auto so they open over the Chart area) */}
       {openMenu === 'lines' && renderGroupDropdown(LINE_TOOLS, 'w-[260px]', 'LINES')}
+      {openMenu === 'fib' &&
+        renderGroupDropdown(
+          [{ id: 'fib', label: 'Fib Retracement', icon: SlidersHorizontal }],
+          'w-52',
+          'FIBONACCI'
+        )}
       {openMenu === 'shapes' && renderGroupDropdown(SHAPE_TOOLS, 'w-52', 'SHAPES')}
       {openMenu === 'annotations' && renderGroupDropdown(ANNOTATION_TOOLS, 'w-44', 'TEXT')}
       {openMenu === 'positions' && menuPos && (

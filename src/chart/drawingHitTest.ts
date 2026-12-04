@@ -214,6 +214,8 @@ export function hitTestAnchorHandles(
       const s1 = project(item.points[0]);
       const s2 = project(item.points[1]);
       if (!s1 || !s2) continue;
+      const spanW = Math.abs(s2.x - s1.x);
+      const spanH = Math.abs(s2.y - s1.y);
       const midX = (s1.x + s2.x) * 0.5;
       const midY = (s1.y + s2.y) * 0.5;
       const handles = [
@@ -221,11 +223,15 @@ export function hitTestAnchorHandles(
         { x: s2.x, y: s2.y, pointIndex: 1 },
         { x: s2.x, y: s1.y, pointIndex: 2 },
         { x: s1.x, y: s2.y, pointIndex: 3 },
-        { x: midX, y: s1.y, pointIndex: 4 },
-        { x: s2.x, y: midY, pointIndex: 5 },
-        { x: midX, y: s2.y, pointIndex: 6 },
-        { x: s1.x, y: midY, pointIndex: 7 },
       ];
+      if (spanW >= 18) {
+        handles.push({ x: midX, y: s1.y, pointIndex: 4 });
+        handles.push({ x: midX, y: s2.y, pointIndex: 6 });
+      }
+      if (spanH >= 18) {
+        handles.push({ x: s2.x, y: midY, pointIndex: 5 });
+        handles.push({ x: s1.x, y: midY, pointIndex: 7 });
+      }
       for (const h of handles) {
         if (Math.hypot(x - h.x, y - h.y) <= hitRadius) {
           return { id: item.id, pointIndex: h.pointIndex, cursor: 'default' };
@@ -252,10 +258,21 @@ export function hitTestAnchorHandles(
         }
       }
     } else if ((item.type === 'long' || item.type === 'short') && item.points.length >= 3) {
-      for (let i = 0; i < 3; i++) {
-        const sp = project(item.points[i]);
-        if (sp && Math.hypot(x - sp.x, y - sp.y) <= hitRadius) {
-          return { id: item.id, pointIndex: i, cursor: 'default' };
+      const s1 = project(item.points[0]);
+      const s2 = project(item.points[1]);
+      const s3 = project(item.points[2]);
+      if (s1 && Math.hypot(x - s1.x, y - s1.y) <= hitRadius) {
+        return { id: item.id, pointIndex: 0, cursor: 'default' };
+      }
+      if (s1 && s2 && s3) {
+        const leftX = Math.min(s1.x, s2.x);
+        const boxW = Math.max(40, Math.abs(s2.x - s1.x));
+        const handleRightX = Math.max(s2.x, leftX + boxW);
+        if (Math.hypot(x - handleRightX, y - s2.y) <= hitRadius) {
+          return { id: item.id, pointIndex: 1, cursor: 'default' };
+        }
+        if (Math.hypot(x - handleRightX, y - s3.y) <= hitRadius) {
+          return { id: item.id, pointIndex: 2, cursor: 'default' };
         }
       }
     }
@@ -385,7 +402,7 @@ export function hitTestDrawings(
       const dx = s2.x - s1.x;
       const dy = s2.y - s1.y;
       const len = Math.hypot(dx, dy);
-      if (len > 0.5) {
+      if (len > 1e-6) {
         const ux = dx / len;
         const uy = dy / len;
         if (item.extendLeft || item.type === 'extended') {
@@ -420,11 +437,11 @@ export function hitTestDrawings(
         return { item, cursor: 'pointer' };
       }
       const x1 = item.extendLeft ? 0 : Math.min(s1.x, s2.x);
-      const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x);
-      const dy = s2.y - s1.y;
+      const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x, x1 + 36);
+      const dy = s1.y - s2.y;
       const levels = (item.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
       for (const cfg of levels) {
-        const ly = s1.y + dy * cfg.level;
+        const ly = s2.y + dy * cfg.level;
         if (distToSegment(x, y, x1, ly, x2, ly) <= lineTol) {
           return { item, cursor: 'pointer' };
         }
@@ -581,7 +598,7 @@ export function hitTestDrawingsInRect(
       const dx = s2.x - s1.x;
       const dy = s2.y - s1.y;
       const len = Math.hypot(dx, dy);
-      if (len > 0.5) {
+      if (len > 1e-6) {
         const ux = dx / len;
         const uy = dy / len;
         if (item.extendLeft || item.type === 'extended') {
@@ -616,11 +633,11 @@ export function hitTestDrawingsInRect(
         continue;
       }
       const x1 = item.extendLeft ? 0 : Math.min(s1.x, s2.x);
-      const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x);
-      const dy = s2.y - s1.y;
+      const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x, x1 + 36);
+      const dy = s1.y - s2.y;
       const levels = (item.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
       for (const cfg of levels) {
-        const ly = s1.y + dy * cfg.level;
+        const ly = s2.y + dy * cfg.level;
         if (segmentIntersectsRect(x1, ly, x2, ly, minX, minY, maxX, maxY)) {
           hits.push(item);
           break;
