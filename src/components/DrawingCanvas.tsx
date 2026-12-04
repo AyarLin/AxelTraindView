@@ -704,6 +704,12 @@ export function DrawingCanvas({
               const draftColor = resolveStrokeColor(resolvedStyle.color);
               const draftWidth = resolvedStyle.lineWidth;
               const draftOpacity = Math.max(0.1, Math.min(1, resolvedStyle.opacity ?? 1));
+              const pathDash =
+                resolvedStyle.lineStyle === 'dotted'
+                  ? '2 3'
+                  : resolvedStyle.lineStyle === 'dashed'
+                  ? '6 4'
+                  : undefined;
               const lastPt = screenPts[screenPts.length - 1];
               return (
                 <g opacity={draftOpacity}>
@@ -713,6 +719,7 @@ export function DrawingCanvas({
                       fill="none"
                       stroke={draftColor}
                       strokeWidth={draftWidth}
+                      strokeDasharray={pathDash}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -724,7 +731,8 @@ export function DrawingCanvas({
                     y2={mouseScreen.y}
                     stroke={draftColor}
                     strokeWidth={draftWidth}
-                    strokeDasharray="4 4"
+                    strokeDasharray={pathDash}
+                    strokeLinecap="round"
                   />
                   {screenPts.map((p, idx) => (
                     <circle
@@ -756,7 +764,7 @@ export function DrawingCanvas({
                   ? '2 3'
                   : resolvedStyle.lineStyle === 'dashed'
                   ? '6 4'
-                  : '4 4';
+                  : undefined;
 
               if (
                 activeTool === 'trendline' ||
@@ -873,38 +881,179 @@ export function DrawingCanvas({
               }
 
               if (activeTool === 'fib') {
+                const plotW = containerRef.current?.clientWidth ?? 1200;
                 const x1 = resolvedStyle.extendLeft ? 0 : Math.min(p1.x, mouseScreen.x);
                 const x2 = resolvedStyle.extendRight
-                  ? 4000
+                  ? plotW
                   : Math.max(p1.x, mouseScreen.x, x1 + 36);
-                const dy = p1.y - mouseScreen.y;
+                const fibReverse = Boolean(resolvedStyle.fibReverse);
+                const zeroY = fibReverse ? p1.y : mouseScreen.y;
+                const oneY = fibReverse ? mouseScreen.y : p1.y;
+                const dy = oneY - zeroY;
+                const p1Price = draftPoints[0].price;
+                const p2Price = mouseChart?.price ?? p1Price;
+                const zeroPrice = fibReverse ? p1Price : p2Price;
+                const onePrice = fibReverse ? p2Price : p1Price;
+                const dp = onePrice - zeroPrice;
                 const levels = (resolvedStyle.fibLevels ?? DEFAULT_FIB_LEVELS).filter(
                   (l) => l.enabled
                 );
+
+                const showPrices = resolvedStyle.fibShowPrices !== false;
+                const showLevels = resolvedStyle.fibShowLevels !== false;
+                const levelsMode = resolvedStyle.fibLevelsMode ?? 'values';
+                const labelsAlignH = resolvedStyle.fibLabelsAlignH ?? 'left';
+                const labelsAlignV = resolvedStyle.fibLabelsAlignV ?? 'top';
+                const showText = resolvedStyle.fibShowText !== false;
+                const textAlignH = resolvedStyle.fibTextAlignH ?? 'center';
+                const textAlignV = resolvedStyle.fibTextAlignV ?? 'middle';
+                const fibFontSize = Math.max(9, Math.min(28, resolvedStyle.fibFontSize ?? 12));
+                const backdropColor = theme === 'dark' ? '#0B0E14' : '#F8FAFC';
+
+                const visX1 = Math.max(0, x1);
+                const visX2 = Math.min(plotW, x2);
+                const getSvgX = (alignH: 'left' | 'center' | 'right') => {
+                  if (alignH === 'center') {
+                    return { x: (visX1 + visX2) * 0.5, anchor: 'middle' as const };
+                  }
+                  if (alignH === 'right') {
+                    return { x: visX2 - 4, anchor: 'end' as const };
+                  }
+                  return { x: visX1 + 4, anchor: 'start' as const };
+                };
+                const getSvgY = (ly: number, alignV: 'top' | 'middle' | 'bottom') => {
+                  if (alignV === 'middle') {
+                    return { y: ly, baseline: 'central' as const };
+                  }
+                  if (alignV === 'bottom') {
+                    return { y: ly + 4, baseline: 'hanging' as const };
+                  }
+                  return { y: ly - 4, baseline: 'auto' as const };
+                };
+
                 return (
                   <g opacity={draftOpacity}>
-                    <line
-                      x1={p1.x}
-                      y1={p1.y}
-                      x2={mouseScreen.x}
-                      y2={mouseScreen.y}
-                      stroke={draftColor}
-                      strokeOpacity={0.6}
-                      strokeWidth={1}
-                      strokeDasharray="4 4"
-                    />
-                    {levels.map((cfg) => (
+                    {resolvedStyle.fibShowTrendline !== false && (
                       <line
-                        key={cfg.level}
-                        x1={x1}
-                        y1={mouseScreen.y + dy * cfg.level}
-                        x2={x2}
-                        y2={mouseScreen.y + dy * cfg.level}
-                        stroke={cfg.color ? resolveStrokeColor(cfg.color) : draftColor}
-                        strokeWidth={draftWidth >= 2 ? 1.25 : 1}
-                        strokeDasharray="3 3"
+                        x1={p1.x}
+                        y1={p1.y}
+                        x2={mouseScreen.x}
+                        y2={mouseScreen.y}
+                        stroke={draftColor}
+                        strokeOpacity={0.6}
+                        strokeWidth={1}
+                        strokeDasharray="4 4"
                       />
-                    ))}
+                    )}
+                    {resolvedStyle.fibShowBg !== false &&
+                      levels.length >= 2 &&
+                      levels.slice(0, -1).map((cfg, idx) => {
+                        const yA = zeroY + dy * cfg.level;
+                        const yB = zeroY + dy * levels[idx + 1].level;
+                        const bandColor = cfg.color ? resolveStrokeColor(cfg.color) : draftColor;
+                        return (
+                          <rect
+                            key={`band_${cfg.level}`}
+                            x={x1}
+                            y={Math.min(yA, yB)}
+                            width={Math.max(0, x2 - x1)}
+                            height={Math.abs(yB - yA)}
+                            fill={bandColor}
+                            fillOpacity={idx % 2 === 0 ? 0.06 : 0.03}
+                          />
+                        );
+                      })}
+                    {levels.map((cfg) => {
+                      const lvlColor = cfg.color ? resolveStrokeColor(cfg.color) : draftColor;
+                      const ly = zeroY + dy * cfg.level;
+                      const levelPrice = zeroPrice + dp * cfg.level;
+                      const levelStr = showLevels
+                        ? levelsMode === 'percent'
+                          ? `${Number((cfg.level * 100).toFixed(2))}%`
+                          : String(cfg.level)
+                        : '';
+                      const priceStr = showPrices ? levelPrice.toFixed(spec.decimals) : '';
+                      const combinedLabel =
+                        levelStr && priceStr
+                          ? `${levelStr} (${priceStr})`
+                          : levelStr || priceStr;
+                      const customText = showText && cfg.text ? cfg.text.trim() : '';
+
+                      const lblX = getSvgX(labelsAlignH);
+                      const lblY = getSvgY(ly, labelsAlignV);
+                      const txtX = getSvgX(textAlignH);
+                      const txtY = getSvgY(ly, textAlignV);
+
+                      let finalTxtX = txtX.x;
+                      let finalTxtY = txtY.y;
+                      let finalTxtBaseline = txtY.baseline;
+                      if (
+                        combinedLabel &&
+                        customText &&
+                        labelsAlignH === textAlignH &&
+                        labelsAlignV === textAlignV
+                      ) {
+                        const estLblW = combinedLabel.length * fibFontSize * 0.62;
+                        if (textAlignH === 'left') {
+                          finalTxtX = lblX.x + estLblW + 8;
+                        } else if (textAlignH === 'right') {
+                          finalTxtX = lblX.x - estLblW - 8;
+                        } else if (textAlignV === 'top') {
+                          finalTxtY = txtY.y - (fibFontSize + 3);
+                        } else {
+                          finalTxtY = txtY.y + (fibFontSize + 3);
+                          if (textAlignV === 'middle') {
+                            finalTxtBaseline = 'hanging';
+                          }
+                        }
+                      }
+
+                      return (
+                        <g key={cfg.level}>
+                          <line
+                            x1={x1}
+                            y1={ly}
+                            x2={x2}
+                            y2={ly}
+                            stroke={lvlColor}
+                            strokeWidth={draftWidth >= 2 ? 1.25 : 1}
+                            strokeDasharray={draftDash}
+                          />
+                          {visX2 > visX1 + 8 && combinedLabel && (
+                            <text
+                              x={lblX.x}
+                              y={lblY.y}
+                              textAnchor={lblX.anchor}
+                              dominantBaseline={lblY.baseline}
+                              fill={lvlColor}
+                              fontSize={fibFontSize}
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              stroke={labelsAlignV === 'middle' ? backdropColor : undefined}
+                              strokeWidth={labelsAlignV === 'middle' ? 4 : undefined}
+                              paintOrder={labelsAlignV === 'middle' ? 'stroke' : undefined}
+                            >
+                              {combinedLabel}
+                            </text>
+                          )}
+                          {visX2 > visX1 + 8 && customText && (
+                            <text
+                              x={finalTxtX}
+                              y={finalTxtY}
+                              textAnchor={txtX.anchor}
+                              dominantBaseline={finalTxtBaseline}
+                              fill={lvlColor}
+                              fontSize={fibFontSize}
+                              fontFamily="JetBrains Mono, ui-monospace, monospace"
+                              stroke={finalTxtBaseline === 'central' ? backdropColor : undefined}
+                              strokeWidth={finalTxtBaseline === 'central' ? 4 : undefined}
+                              paintOrder={finalTxtBaseline === 'central' ? 'stroke' : undefined}
+                            >
+                              {customText}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
                   </g>
                 );
               }

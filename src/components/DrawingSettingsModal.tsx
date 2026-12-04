@@ -6,7 +6,10 @@ import {
   DRAWING_TOOL_LABELS,
   type DrawingItem,
   type DrawingLineStyle,
+  type FibAlignH,
+  type FibAlignV,
   type FibLevelConfig,
+  type FibLevelsMode,
 } from '../types/drawings';
 import { TIMEFRAMES, type InstrumentSpec, type TimeframeId } from '../types/forex';
 import { computePositionMetrics } from '../utils/drawingUtils';
@@ -460,9 +463,9 @@ export function DrawingSettingsModal({
                 </div>
               )}
 
-              {/* Fibonacci Levels Configuration */}
+              {/* Fibonacci Levels & Display Settings */}
               {item.type === 'fib' && (
-                <div className="pt-2 border-t border-slate-200 dark:border-[#1E2634] space-y-2.5">
+                <div className="pt-2 border-t border-slate-200 dark:border-[#1E2634] space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-800 dark:text-[#E6ECF5]">
                       Fibonacci Levels
@@ -477,13 +480,14 @@ export function DrawingSettingsModal({
                       <span>Background fill</span>
                     </label>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {fibLevels.map((lvlCfg, idx) => (
                       <div
                         key={lvlCfg.level}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14]"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14]"
                       >
-                        <label className="inline-flex items-center gap-2 text-xs font-mono text-slate-800 dark:text-[#E6ECF5] cursor-pointer">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-800 dark:text-[#E6ECF5] cursor-pointer shrink-0 min-w-[60px]">
                           <input
                             type="checkbox"
                             checked={lvlCfg.enabled}
@@ -498,6 +502,18 @@ export function DrawingSettingsModal({
                           <span>{lvlCfg.level}</span>
                         </label>
                         <input
+                          type="text"
+                          value={lvlCfg.text ?? ''}
+                          onChange={(e) => {
+                            const next = fibLevels.map((l, i) =>
+                              i === idx ? { ...l, text: e.target.value } : l
+                            );
+                            onUpdate(item.id, { fibLevels: next });
+                          }}
+                          placeholder="Text"
+                          className="flex-1 min-w-0 px-1.5 py-0.5 text-[11px] rounded bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] text-slate-800 dark:text-[#CBD5E1] placeholder:text-slate-400 dark:placeholder:text-[#5E6A7D] focus:outline-none focus:border-[#2962FF]"
+                        />
+                        <input
                           type="color"
                           value={lvlCfg.color ?? item.color}
                           onChange={(e) => {
@@ -507,10 +523,168 @@ export function DrawingSettingsModal({
                             onUpdate(item.id, { fibLevels: next });
                           }}
                           title={`Color for ${lvlCfg.level}`}
-                          className="w-4 h-4 rounded cursor-pointer bg-transparent border-0 p-0"
+                          className="w-4 h-4 rounded cursor-pointer bg-transparent border-0 p-0 shrink-0"
                         />
                       </div>
                     ))}
+                  </div>
+
+                  {/* TradingView-style Fib display options */}
+                  <div className="pt-2 border-t border-slate-200 dark:border-[#1E2634] space-y-2.5">
+                    {/* Trend line */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-[#CBD5E1] cursor-pointer sm:col-span-3">
+                        <input
+                          type="checkbox"
+                          checked={item.fibShowTrendline !== false}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibShowTrendline: e.target.checked })
+                          }
+                          className="accent-[#2962FF]"
+                        />
+                        <span>Trend line</span>
+                      </label>
+                    </div>
+
+                    {/* Reverse */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-[#CBD5E1] cursor-pointer sm:col-span-3">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(item.fibReverse)}
+                          onChange={(e) => onUpdate(item.id, { fibReverse: e.target.checked })}
+                          className="accent-[#2962FF]"
+                        />
+                        <span>Reverse</span>
+                      </label>
+                    </div>
+
+                    {/* Prices */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-[#CBD5E1] cursor-pointer sm:col-span-3">
+                        <input
+                          type="checkbox"
+                          checked={item.fibShowPrices !== false}
+                          onChange={(e) => onUpdate(item.id, { fibShowPrices: e.target.checked })}
+                          className="accent-[#2962FF]"
+                        />
+                        <span>Prices</span>
+                      </label>
+                    </div>
+
+                    {/* Levels + Values/Percent */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-[#CBD5E1] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={item.fibShowLevels !== false}
+                          onChange={(e) => onUpdate(item.id, { fibShowLevels: e.target.checked })}
+                          className="accent-[#2962FF]"
+                        />
+                        <span>Levels</span>
+                      </label>
+                      <div className="sm:col-span-2 flex items-center gap-2">
+                        <select
+                          value={item.fibLevelsMode ?? 'values'}
+                          disabled={item.fibShowLevels === false}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibLevelsMode: e.target.value as FibLevelsMode })
+                          }
+                          className="w-32 px-2.5 py-1.5 text-xs rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5] disabled:opacity-50"
+                        >
+                          <option value="values">Values</option>
+                          <option value="percent">Percent</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Labels alignment */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <span className="text-xs text-slate-700 dark:text-[#CBD5E1]">Labels</span>
+                      <div className="sm:col-span-2 flex items-center gap-2">
+                        <select
+                          value={item.fibLabelsAlignH ?? 'left'}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibLabelsAlignH: e.target.value as FibAlignH })
+                          }
+                          className="w-32 px-2.5 py-1.5 text-xs rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5]"
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                        <select
+                          value={item.fibLabelsAlignV ?? 'top'}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibLabelsAlignV: e.target.value as FibAlignV })
+                          }
+                          className="w-32 px-2.5 py-1.5 text-xs rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5]"
+                        >
+                          <option value="top">Top</option>
+                          <option value="middle">Middle</option>
+                          <option value="bottom">Bottom</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Text toggle & alignment */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-[#CBD5E1] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={item.fibShowText !== false}
+                          onChange={(e) => onUpdate(item.id, { fibShowText: e.target.checked })}
+                          className="accent-[#2962FF]"
+                        />
+                        <span>Text</span>
+                      </label>
+                      <div className="sm:col-span-2 flex items-center gap-2">
+                        <select
+                          value={item.fibTextAlignH ?? 'center'}
+                          disabled={item.fibShowText === false}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibTextAlignH: e.target.value as FibAlignH })
+                          }
+                          className="w-32 px-2.5 py-1.5 text-xs rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5] disabled:opacity-50"
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                        <select
+                          value={item.fibTextAlignV ?? 'middle'}
+                          disabled={item.fibShowText === false}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibTextAlignV: e.target.value as FibAlignV })
+                          }
+                          className="w-32 px-2.5 py-1.5 text-xs rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5] disabled:opacity-50"
+                        >
+                          <option value="top">Top</option>
+                          <option value="middle">Middle</option>
+                          <option value="bottom">Bottom</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Font size */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
+                      <span className="text-xs text-slate-700 dark:text-[#CBD5E1]">Font size</span>
+                      <div className="sm:col-span-2 flex items-center gap-2">
+                        <select
+                          value={item.fibFontSize ?? 12}
+                          onChange={(e) =>
+                            onUpdate(item.id, { fibFontSize: Number(e.target.value) })
+                          }
+                          className="w-32 px-2.5 py-1.5 text-xs rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5]"
+                        >
+                          {[10, 11, 12, 13, 14, 16, 18, 20, 24].map((sz) => (
+                            <option key={sz} value={sz}>
+                              {sz}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}

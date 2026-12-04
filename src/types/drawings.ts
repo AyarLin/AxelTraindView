@@ -32,10 +32,15 @@ export interface DrawingPoint {
   price: number;
 }
 
+export type FibLevelsMode = 'values' | 'percent';
+export type FibAlignH = 'left' | 'center' | 'right';
+export type FibAlignV = 'top' | 'middle' | 'bottom';
+
 export interface FibLevelConfig {
   level: number;
   enabled: boolean;
   color?: string;
+  text?: string;
 }
 
 export const DEFAULT_FIB_LEVELS: FibLevelConfig[] = [
@@ -93,6 +98,17 @@ export interface DrawingItem {
   // Fibonacci options
   fibLevels?: FibLevelConfig[];
   fibShowBg?: boolean;
+  fibShowTrendline?: boolean;
+  fibReverse?: boolean;
+  fibShowPrices?: boolean;
+  fibShowLevels?: boolean;
+  fibLevelsMode?: FibLevelsMode;
+  fibLabelsAlignH?: FibAlignH;
+  fibLabelsAlignV?: FibAlignV;
+  fibShowText?: boolean;
+  fibTextAlignH?: FibAlignH;
+  fibTextAlignV?: FibAlignV;
+  fibFontSize?: number;
 
   // Text & Callout options
   fontSize?: number;
@@ -178,6 +194,17 @@ export interface ToolStylePreset {
   fillOpacity?: number;
   fibLevels?: FibLevelConfig[];
   fibShowBg?: boolean;
+  fibShowTrendline?: boolean;
+  fibReverse?: boolean;
+  fibShowPrices?: boolean;
+  fibShowLevels?: boolean;
+  fibLevelsMode?: FibLevelsMode;
+  fibLabelsAlignH?: FibAlignH;
+  fibLabelsAlignV?: FibAlignV;
+  fibShowText?: boolean;
+  fibTextAlignH?: FibAlignH;
+  fibTextAlignV?: FibAlignV;
+  fibFontSize?: number;
   fontSize?: number;
   showBackground?: boolean;
   positionCalc?: PositionCalcConfig;

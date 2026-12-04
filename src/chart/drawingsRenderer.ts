@@ -549,26 +549,43 @@ export function drawDrawingsOnCanvas({
     if (rawItem.type === 'fib') {
       const x1 = rawItem.extendLeft ? 0 : Math.min(s1.x, s2.x);
       const x2 = rawItem.extendRight ? plotWidth : Math.max(s1.x, s2.x, x1 + 36);
-      const dy = s1.y - s2.y;
-      const dp = points[0].price - points[1].price;
+      const fibReverse = Boolean(rawItem.fibReverse);
+      const zeroY = fibReverse ? s1.y : s2.y;
+      const oneY = fibReverse ? s2.y : s1.y;
+      const dy = oneY - zeroY;
+      const zeroPrice = fibReverse ? points[0].price : points[1].price;
+      const onePrice = fibReverse ? points[1].price : points[0].price;
+      const dp = onePrice - zeroPrice;
       const levels = (rawItem.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
 
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.globalAlpha = 0.6 * baseAlpha;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.stroke();
-      ctx.restore();
+      const showPrices = rawItem.fibShowPrices !== false;
+      const showLevels = rawItem.fibShowLevels !== false;
+      const levelsMode = rawItem.fibLevelsMode ?? 'values';
+      const labelsAlignH = rawItem.fibLabelsAlignH ?? 'left';
+      const labelsAlignV = rawItem.fibLabelsAlignV ?? 'top';
+      const showText = rawItem.fibShowText !== false;
+      const textAlignH = rawItem.fibTextAlignH ?? 'center';
+      const textAlignV = rawItem.fibTextAlignV ?? 'middle';
+      const fibFontSize = Math.max(9, Math.min(28, rawItem.fibFontSize ?? 12));
+
+      if (rawItem.fibShowTrendline !== false) {
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.globalAlpha = 0.6 * baseAlpha;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(s2.x, s2.y);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       if (rawItem.fibShowBg !== false && levels.length >= 2) {
         for (let i = 0; i < levels.length - 1; i++) {
-          const yA = s2.y + dy * levels[i].level;
-          const yB = s2.y + dy * levels[i + 1].level;
-          const bandColor = levels[i].color ?? color;
+          const yA = zeroY + dy * levels[i].level;
+          const yB = zeroY + dy * levels[i + 1].level;
+          const bandColor = levels[i].color ? resolveColor(levels[i].color!, theme) : color;
           ctx.save();
           ctx.fillStyle = bandColor;
           ctx.globalAlpha = (i % 2 === 0 ? 0.06 : 0.03) * baseAlpha;
@@ -577,22 +594,132 @@ export function drawDrawingsOnCanvas({
         }
       }
 
-      ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
+      const visX1 = Math.max(0, x1);
+      const visX2 = Math.min(plotWidth, x2);
+      const getAnchorX = (
+        alignH: 'left' | 'center' | 'right'
+      ): { x: number; textAlign: CanvasTextAlign } => {
+        if (alignH === 'center') {
+          return { x: (visX1 + visX2) * 0.5, textAlign: 'center' };
+        }
+        if (alignH === 'right') {
+          return { x: visX2 - 4, textAlign: 'right' };
+        }
+        return { x: visX1 + 4, textAlign: 'left' };
+      };
+      const getAnchorY = (
+        ly: number,
+        alignV: 'top' | 'middle' | 'bottom'
+      ): { y: number; baseline: CanvasTextBaseline } => {
+        if (alignV === 'middle') {
+          return { y: ly, baseline: 'middle' };
+        }
+        if (alignV === 'bottom') {
+          return { y: ly + 3, baseline: 'top' };
+        }
+        return { y: ly - 3, baseline: 'bottom' };
+      };
+
+      const drawFibText = (
+        text: string,
+        tx: number,
+        ty: number,
+        align: CanvasTextAlign,
+        baseline: CanvasTextBaseline,
+        lvlColor: string,
+        paintBackdrop: boolean
+      ) => {
+        ctx.font = `${fibFontSize}px "JetBrains Mono", ui-monospace, monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = baseline;
+        if (paintBackdrop) {
+          const w = ctx.measureText(text).width + 6;
+          const h = fibFontSize + 2;
+          const rx =
+            align === 'center' ? tx - w * 0.5 : align === 'right' ? tx - w + 3 : tx - 3;
+          const ry = ty - h * 0.5;
+          ctx.save();
+          ctx.fillStyle = isDark ? 'rgba(11, 14, 20, 0.85)' : 'rgba(248, 250, 252, 0.88)';
+          ctx.fillRect(rx, ry, w, h);
+          ctx.restore();
+        }
+        ctx.fillStyle = lvlColor;
+        ctx.fillText(text, tx, ty);
+      };
 
       for (const cfg of levels) {
         const lvlColor = cfg.color ? resolveColor(cfg.color, theme) : color;
-        const ly = s2.y + dy * cfg.level;
-        const levelPrice = points[1].price + dp * cfg.level;
+        const ly = zeroY + dy * cfg.level;
+        const levelPrice = zeroPrice + dp * cfg.level;
         ctx.strokeStyle = lvlColor;
-        ctx.fillStyle = lvlColor;
         ctx.lineWidth = rawItem.lineWidth >= 2 ? 1.25 : 1;
         ctx.beginPath();
         ctx.moveTo(x1, ly);
         ctx.lineTo(x2, ly);
         ctx.stroke();
-        ctx.fillText(`${cfg.level} (${levelPrice.toFixed(spec.decimals)})`, x1 + 4, ly - 3);
+
+        const levelStr = showLevels
+          ? levelsMode === 'percent'
+            ? `${Number((cfg.level * 100).toFixed(2))}%`
+            : String(cfg.level)
+          : '';
+        const priceStr = showPrices ? levelPrice.toFixed(spec.decimals) : '';
+        const combinedLabel =
+          levelStr && priceStr ? `${levelStr} (${priceStr})` : levelStr || priceStr;
+        const customText = showText && cfg.text ? cfg.text.trim() : '';
+
+        if (visX2 > visX1 + 8) {
+          let labelPosX = 0;
+          if (combinedLabel) {
+            const hx = getAnchorX(labelsAlignH);
+            const vy = getAnchorY(ly, labelsAlignV);
+            labelPosX = hx.x;
+            drawFibText(
+              combinedLabel,
+              hx.x,
+              vy.y,
+              hx.textAlign,
+              vy.baseline,
+              lvlColor,
+              labelsAlignV === 'middle'
+            );
+          }
+
+          if (customText) {
+            const hx = getAnchorX(textAlignH);
+            const vy = getAnchorY(ly, textAlignV);
+            let finalX = hx.x;
+            let finalY = vy.y;
+            let finalBaseline = vy.baseline;
+
+            if (combinedLabel && labelsAlignH === textAlignH && labelsAlignV === textAlignV) {
+              ctx.font = `${fibFontSize}px "JetBrains Mono", ui-monospace, monospace`;
+              const lblW = ctx.measureText(combinedLabel).width;
+              if (textAlignH === 'left') {
+                finalX = labelPosX + lblW + 8;
+              } else if (textAlignH === 'right') {
+                finalX = labelPosX - lblW - 8;
+              } else if (textAlignV === 'top') {
+                finalY = vy.y - (fibFontSize + 3);
+              } else {
+                finalY = vy.y + (fibFontSize + 3);
+                if (textAlignV === 'middle') {
+                  finalBaseline = 'top';
+                }
+              }
+            }
+
+            drawFibText(
+              customText,
+              finalX,
+              finalY,
+              hx.textAlign,
+              finalBaseline,
+              lvlColor,
+              finalBaseline === 'middle'
+            );
+          }
+        }
       }
 
       if (showHandles) {

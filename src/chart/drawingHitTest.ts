@@ -433,15 +433,20 @@ export function hitTestDrawings(
     }
 
     if (item.type === 'fib') {
-      if (distToSegment(x, y, s1.x, s1.y, s2.x, s2.y) <= lineTol) {
+      if (
+        item.fibShowTrendline !== false &&
+        distToSegment(x, y, s1.x, s1.y, s2.x, s2.y) <= lineTol
+      ) {
         return { item, cursor: 'pointer' };
       }
       const x1 = item.extendLeft ? 0 : Math.min(s1.x, s2.x);
       const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x, x1 + 36);
-      const dy = s1.y - s2.y;
+      const zeroY = item.fibReverse ? s1.y : s2.y;
+      const oneY = item.fibReverse ? s2.y : s1.y;
+      const dy = oneY - zeroY;
       const levels = (item.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
       for (const cfg of levels) {
-        const ly = s2.y + dy * cfg.level;
+        const ly = zeroY + dy * cfg.level;
         if (distToSegment(x, y, x1, ly, x2, ly) <= lineTol) {
           return { item, cursor: 'pointer' };
         }
@@ -628,16 +633,21 @@ export function hitTestDrawingsInRect(
     }
 
     if (item.type === 'fib') {
-      if (segmentIntersectsRect(s1.x, s1.y, s2.x, s2.y, minX, minY, maxX, maxY)) {
+      if (
+        item.fibShowTrendline !== false &&
+        segmentIntersectsRect(s1.x, s1.y, s2.x, s2.y, minX, minY, maxX, maxY)
+      ) {
         hits.push(item);
         continue;
       }
       const x1 = item.extendLeft ? 0 : Math.min(s1.x, s2.x);
       const x2 = item.extendRight ? ctx.plotWidth : Math.max(s1.x, s2.x, x1 + 36);
-      const dy = s1.y - s2.y;
+      const zeroY = item.fibReverse ? s1.y : s2.y;
+      const oneY = item.fibReverse ? s2.y : s1.y;
+      const dy = oneY - zeroY;
       const levels = (item.fibLevels ?? DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
       for (const cfg of levels) {
-        const ly = s2.y + dy * cfg.level;
+        const ly = zeroY + dy * cfg.level;
         if (segmentIntersectsRect(x1, ly, x2, ly, minX, minY, maxX, maxY)) {
           hits.push(item);
           break;

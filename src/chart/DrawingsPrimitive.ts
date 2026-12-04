@@ -14,7 +14,14 @@ import type {
 import type { DrawingItem, DrawingPoint } from '../types/drawings';
 import type { CandleBar, InstrumentSpec } from '../types/forex';
 import type { ChartType } from '../types/settings';
-import { clamp, exactLogicalToCoordinate, timeToLogical } from './chartMath';
+import {
+  clamp,
+  exactLogicalToCoordinate,
+  formatAxisTimeLabel,
+  formatCrosshairTimeLabel,
+  logicalToTime,
+  timeToLogical,
+} from './chartMath';
 import { drawDrawingsOnCanvas } from './drawingsRenderer';
 
 export interface DrawingsPrimitiveState {
@@ -30,6 +37,8 @@ export interface DrawingsPrimitiveState {
   activeToolIsCursor: boolean;
   drawingsHidden: boolean;
   theme: 'dark' | 'light';
+  timezone: 'UTC' | 'local';
+  crosshairOutsideLogical: number | null;
   candles: CandleBar[];
   tfSeconds: number;
   spec: InstrumentSpec;
@@ -310,6 +319,216 @@ class CountdownAxisView implements IPrimitivePaneView {
   }
 }
 
+const CLEAN_BAR_STEPS = [
+  1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30, 40, 48, 60, 80, 96, 120, 160, 200, 240, 320,
+  400, 500, 1000,
+];
+
+function getCalendarDayKey(epochSeconds: number, timezone: 'UTC' | 'local'): string {
+  const d = new Date(epochSeconds * 1000);
+  if (timezone === 'local') {
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  }
+  return `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}`;
+}
+
+class FutureTimelineTicksRenderer implements IPrimitivePaneRenderer {
+  private readonly getChart: () => IChartApiBase<Time> | null;
+  private readonly getState: () => DrawingsPrimitiveState;
+
+  constructor(
+    getChart: () => IChartApiBase<Time> | null,
+    getState: () => DrawingsPrimitiveState
+  ) {
+    this.getChart = getChart;
+    this.getState = getState;
+  }
+
+  draw(target: CanvasRenderingTarget2D): void {
+    const chart = this.getChart();
+    const state = this.getState();
+    if (!chart || state.candles.length === 0) return;
+
+    const timeScale = chart.timeScale();
+    const visRange = timeScale.getVisibleLogicalRange();
+    if (!visRange) return;
+
+    const lastIdx = state.candles.length - 1;
+    if (visRange.to <= lastIdx + 1) return;
+
+    const xLast = exactLogicalToCoordinate(timeScale, lastIdx);
+    const xNext = exactLogicalToCoordinate(timeScale, lastIdx + 1);
+    const barSpacing = xLast !== null && xNext !== null ? xNext - xLast : 0;
+    if (!Number.isFinite(barSpacing) || barSpacing <= 0.1) return;
+
+    const safeTf = Math.max(1, state.tfSeconds);
+    const lastTime = state.candles[lastIdx].time;
+    const minGapPx = 82;
+    const stepBars =
+      CLEAN_BAR_STEPS.find((s) => s * barSpacing >= minGapPx) ?? Math.ceil(minGapPx / barSpacing);
+
+    const tzOffsetSec =
+      state.timezone === 'local' ? -new Date(lastTime * 1000).getTimezoneOffset() * 60 : 0;
+    const periodSec = stepBars * safeTf;
+    const localLast = lastTime + tzOffsetSec;
+    const firstFutureTime = Math.ceil((localLast + safeTf) / periodSec) * periodSec - tzOffsetSec;
+    const firstDelta = Math.max(1, Math.round((firstFutureTime - lastTime) / safeTf));
+
+    let startIdx = lastIdx + firstDelta;
+    while ((startIdx - lastIdx) * barSpacing < 52) {
+      startIdx += stepBars;
+    }
+
+    if (visRange.from > startIdx) {
+      const skipSteps = Math.floor((visRange.from - startIdx) / stepBars);
+      startIdx += skipSteps * stepBars;
+    }
+
+    const maxIdx = Math.ceil(visRange.to) + stepBars;
+
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      const axisWidth = mediaSize.width;
+      const isDark = state.theme === 'dark';
+      const yText = 14.25;
+      const prevTime = Math.max(lastTime, lastTime + (startIdx - stepBars - lastIdx) * safeTf);
+      let prevDayKey = getCalendarDayKey(prevTime, state.timezone);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isDark ? '#8693A6' : '#475569';
+
+      let count = 0;
+      for (let idx = startIdx; idx <= maxIdx && count < 40; idx += stepBars, count++) {
+        const x = exactLogicalToCoordinate(timeScale, idx);
+        if (x === null || x > axisWidth - 14) break;
+        if (x < 14) continue;
+
+        const t = lastTime + (idx - lastIdx) * safeTf;
+        const dayKey = getCalendarDayKey(t, state.timezone);
+        const isDayTransition = dayKey !== prevDayKey;
+        prevDayKey = dayKey;
+
+        const label = formatAxisTimeLabel(t, safeTf, isDayTransition, state.timezone);
+        ctx.font =
+          isDayTransition || safeTf >= 86400
+            ? 'bold 11px "JetBrains Mono", ui-monospace, monospace'
+            : '11px "JetBrains Mono", ui-monospace, monospace';
+        ctx.fillText(label, x, yText);
+      }
+
+      ctx.restore();
+    });
+  }
+}
+
+class FutureTimelineTicksView implements IPrimitivePaneView {
+  private readonly rendererInstance: FutureTimelineTicksRenderer;
+
+  constructor(rendererInstance: FutureTimelineTicksRenderer) {
+    this.rendererInstance = rendererInstance;
+  }
+
+  zOrder(): PrimitivePaneViewZOrder {
+    return 'normal';
+  }
+
+  renderer(): IPrimitivePaneRenderer {
+    return this.rendererInstance;
+  }
+}
+
+class FutureCrosshairTimeLabelRenderer implements IPrimitivePaneRenderer {
+  private readonly getChart: () => IChartApiBase<Time> | null;
+  private readonly getState: () => DrawingsPrimitiveState;
+
+  constructor(
+    getChart: () => IChartApiBase<Time> | null,
+    getState: () => DrawingsPrimitiveState
+  ) {
+    this.getChart = getChart;
+    this.getState = getState;
+  }
+
+  draw(target: CanvasRenderingTarget2D): void {
+    const chart = this.getChart();
+    const state = this.getState();
+    const logical = state.crosshairOutsideLogical;
+    if (!chart || logical === null || state.candles.length === 0) return;
+    if (logical >= 0 && logical < state.candles.length) return;
+
+    const timeScale = chart.timeScale();
+    const rawCoord = exactLogicalToCoordinate(timeScale, logical);
+    const time = logicalToTime(state.candles, logical, state.tfSeconds);
+    if (rawCoord === null || time === null) return;
+
+    const text = formatCrosshairTimeLabel(time, state.tfSeconds, state.timezone);
+
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      const axisWidth = mediaSize.width;
+      if (rawCoord < 0 || rawCoord > axisWidth) return;
+
+      const isDark = state.theme === 'dark';
+      const font = '11px "JetBrains Mono", ui-monospace, monospace';
+      const horzMargin = 8.25;
+
+      ctx.save();
+      ctx.font = font;
+      const textWidth = Math.ceil(ctx.measureText(text).width);
+      const labelWidth = textWidth + 2 * horzMargin;
+      const labelWidthHalf = labelWidth / 2;
+
+      let coordinate = rawCoord;
+      let x1 = Math.floor(coordinate - labelWidthHalf) + 0.5;
+      if (x1 < 0) {
+        coordinate = coordinate + Math.abs(0 - x1);
+        x1 = Math.floor(coordinate - labelWidthHalf) + 0.5;
+      } else if (x1 + labelWidth > axisWidth) {
+        coordinate = coordinate - Math.abs(axisWidth - (x1 + labelWidth));
+        x1 = Math.floor(coordinate - labelWidthHalf) + 0.5;
+      }
+
+      const x2 = x1 + labelWidth;
+      const y1 = 0;
+      const y2 = 23;
+      const radius = 2;
+
+      ctx.fillStyle = isDark ? '#1E2634' : '#334155';
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1, y2 - radius);
+      ctx.arcTo(x1, y2, x1 + radius, y2, radius);
+      ctx.lineTo(x2 - radius, y2);
+      ctx.arcTo(x2, y2, x2, y2 - radius, radius);
+      ctx.lineTo(x2, y1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x1 + horzMargin, 14.25);
+      ctx.restore();
+    });
+  }
+}
+
+class FutureCrosshairTimeLabelView implements IPrimitivePaneView {
+  private readonly rendererInstance: FutureCrosshairTimeLabelRenderer;
+
+  constructor(rendererInstance: FutureCrosshairTimeLabelRenderer) {
+    this.rendererInstance = rendererInstance;
+  }
+
+  zOrder(): PrimitivePaneViewZOrder {
+    return 'top';
+  }
+
+  renderer(): IPrimitivePaneRenderer {
+    return this.rendererInstance;
+  }
+}
+
 export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApiBase<Time> | null = null;
   private series: ISeriesApi<SeriesType, Time> | null = null;
@@ -318,6 +537,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   private readonly mainView: MainPaneView;
   private readonly countdownView: CountdownAxisView;
+  private readonly timeAxisViewsList: readonly IPrimitivePaneView[];
 
   constructor(initialState: DrawingsPrimitiveState) {
     this.state = initialState;
@@ -334,6 +554,20 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         () => this.state
       )
     );
+    this.timeAxisViewsList = [
+      new FutureTimelineTicksView(
+        new FutureTimelineTicksRenderer(
+          () => this.chart,
+          () => this.state
+        )
+      ),
+      new FutureCrosshairTimeLabelView(
+        new FutureCrosshairTimeLabelRenderer(
+          () => this.chart,
+          () => this.state
+        )
+      ),
+    ];
   }
 
   attached(param: SeriesAttachedParameter<Time>): void {
@@ -353,6 +587,12 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     this.requestUpdateCb?.();
   }
 
+  setCrosshairOutsideLogical(logical: number | null): void {
+    if (this.state.crosshairOutsideLogical === logical) return;
+    this.state = { ...this.state, crosshairOutsideLogical: logical };
+    this.requestUpdateCb?.();
+  }
+
   requestUpdate(): void {
     this.requestUpdateCb?.();
   }
@@ -364,5 +604,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   priceAxisPaneViews(): readonly IPrimitivePaneView[] {
     if (!this.state.showCountdown) return [];
     return [this.countdownView];
+  }
+
+  timeAxisPaneViews(): readonly IPrimitivePaneView[] {
+    return this.timeAxisViewsList;
   }
 }

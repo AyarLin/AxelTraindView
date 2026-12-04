@@ -371,6 +371,8 @@ export function CustomChartCanvas({
   const lastDragPointerRef = useRef<{ x: number; y: number; shiftKey: boolean } | null>(null);
   const lastCursorRef = useRef<string>('crosshair');
   const lastHoverTimeRef = useRef<number | null>(null);
+  const paneTopCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const crosshairEnteredRef = useRef<boolean>(false);
 
   const lastSeriesKeyRef = useRef<{ instrument: InstrumentId; timeframe: TimeframeId }>({
     instrument,
@@ -437,6 +439,22 @@ export function CustomChartCanvas({
     return propsRef.current.settings.chartType === 'line'
       ? lineSeriesRef.current
       : candleSeriesRef.current;
+  }, []);
+
+  const getPaneTopCanvas = useCallback((): HTMLCanvasElement | null => {
+    if (paneTopCanvasRef.current && paneTopCanvasRef.current.isConnected) {
+      return paneTopCanvasRef.current;
+    }
+    const el = containerRef.current;
+    if (!el) return null;
+    const paneCell = el.querySelector('table tr:first-child td:nth-child(2)');
+    const canvases = paneCell?.querySelectorAll('canvas');
+    const topCanvas =
+      canvases && canvases.length > 0
+        ? (canvases[canvases.length - 1] as HTMLCanvasElement)
+        : null;
+    paneTopCanvasRef.current = topCanvas;
+    return topCanvas;
   }, []);
 
   const projectPoint = useCallback(
@@ -688,6 +706,8 @@ export function CustomChartCanvas({
       activeToolIsCursor: init.activeTool === 'cursor',
       drawingsHidden: init.drawingsHidden,
       theme: init.theme,
+      timezone: init.settings.timezone,
+      crosshairOutsideLogical: null,
       candles: candlesRef.current,
       tfSeconds: init.tfSeconds,
       spec: init.spec,
@@ -724,6 +744,7 @@ export function CustomChartCanvas({
     }) => {
       const list = candlesRef.current;
       if (!param.point || param.logical === undefined || list.length === 0) {
+        primitiveRef.current?.setCrosshairOutsideLogical(null);
         if (lastHoverTimeRef.current !== null) {
           lastHoverTimeRef.current = null;
           propsRef.current.onHoverBar(null);
@@ -732,6 +753,12 @@ export function CustomChartCanvas({
       }
 
       const idx = Math.round(param.logical);
+      if (idx < 0 || idx >= list.length) {
+        primitiveRef.current?.setCrosshairOutsideLogical(idx);
+      } else {
+        primitiveRef.current?.setCrosshairOutsideLogical(null);
+      }
+
       if (idx >= 0 && idx < list.length) {
         const bar = list[idx];
         if (lastHoverTimeRef.current !== bar.time) {
@@ -771,6 +798,8 @@ export function CustomChartCanvas({
       bidLineRef.current = null;
       askLineRef.current = null;
       priceLineSeriesRef.current = null;
+      paneTopCanvasRef.current = null;
+      crosshairEnteredRef.current = false;
     };
   }, [notifyViewportListeners]);
 
@@ -1047,6 +1076,9 @@ export function CustomChartCanvas({
   // Sync DrawingsPrimitive state + 1s countdown ticker
   useEffect(() => {
     const canHover = activeTool === 'cursor' && !drawingsHidden;
+    if (activeTool === 'cursor') {
+      crosshairEnteredRef.current = false;
+    }
     if (!canHover) {
       hoveredIdRef.current = null;
     }
@@ -1068,6 +1100,7 @@ export function CustomChartCanvas({
       activeToolIsCursor: activeTool === 'cursor',
       drawingsHidden,
       theme,
+      timezone: settings.timezone,
       candles: orderedCandles,
       tfSeconds: matchedTfSeconds,
       spec,
@@ -1084,6 +1117,7 @@ export function CustomChartCanvas({
     activeTool,
     drawingsHidden,
     theme,
+    settings.timezone,
     orderedCandles,
     tfSeconds,
     spec,
@@ -1400,8 +1434,37 @@ export function CustomChartCanvas({
         const series = getMainSeries();
         const el = containerRef.current;
         if (!chart || !series || !el) return;
+        const topCanvas = getPaneTopCanvas();
         if (!active) {
+          if (crosshairEnteredRef.current) {
+            crosshairEnteredRef.current = false;
+            topCanvas?.dispatchEvent(
+              new MouseEvent('mouseleave', { bubbles: false, cancelable: false })
+            );
+          }
           chart.clearCrosshairPosition();
+          return;
+        }
+        if (topCanvas) {
+          if (!crosshairEnteredRef.current) {
+            crosshairEnteredRef.current = true;
+            topCanvas.dispatchEvent(
+              new MouseEvent('mouseenter', {
+                clientX,
+                clientY,
+                bubbles: false,
+                cancelable: false,
+              })
+            );
+          }
+          topCanvas.dispatchEvent(
+            new MouseEvent('mousemove', {
+              clientX,
+              clientY,
+              bubbles: false,
+              cancelable: false,
+            })
+          );
           return;
         }
         const rect = el.getBoundingClientRect();
@@ -1476,7 +1539,14 @@ export function CustomChartCanvas({
         return hit ? hit.item : null;
       },
     }),
-    [coordinateToExactLogical, getMainSeries, getPlotSize, notifyViewportListeners, projectPoint]
+    [
+      coordinateToExactLogical,
+      getMainSeries,
+      getPaneTopCanvas,
+      getPlotSize,
+      notifyViewportListeners,
+      projectPoint,
+    ]
   );
 
   // Zero-lag drawing selection, Ctrl+drag marquee box, anchor resize, body move, and empty-plot click-to-unselect
