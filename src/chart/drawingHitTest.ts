@@ -261,18 +261,25 @@ export function hitTestAnchorHandles(
       const s1 = project(item.points[0]);
       const s2 = project(item.points[1]);
       const s3 = project(item.points[2]);
-      if (s1 && Math.hypot(x - s1.x, y - s1.y) <= hitRadius) {
-        return { id: item.id, pointIndex: 0, cursor: 'default' };
-      }
       if (s1 && s2 && s3) {
         const leftX = Math.min(s1.x, s2.x);
-        const boxW = Math.max(40, Math.abs(s2.x - s1.x));
-        const handleRightX = Math.max(s2.x, leftX + boxW);
-        if (Math.hypot(x - handleRightX, y - s2.y) <= hitRadius) {
-          return { id: item.id, pointIndex: 1, cursor: 'default' };
+        const rightX = Math.max(s1.x, s2.x);
+        const boxW = Math.max(6, rightX - leftX);
+        const boxRightX = leftX + boxW;
+
+        if (Math.hypot(x - leftX, y - s2.y) <= hitRadius) {
+          return { id: item.id, pointIndex: 1, cursor: 'ns-resize' };
         }
-        if (Math.hypot(x - handleRightX, y - s3.y) <= hitRadius) {
-          return { id: item.id, pointIndex: 2, cursor: 'default' };
+        if (Math.hypot(x - leftX, y - s3.y) <= hitRadius) {
+          return { id: item.id, pointIndex: 2, cursor: 'ns-resize' };
+        }
+        const d0 = Math.hypot(x - leftX, y - s1.y);
+        const d3 = Math.hypot(x - boxRightX, y - s1.y);
+        if (d0 <= hitRadius || d3 <= hitRadius) {
+          if (d3 < d0) {
+            return { id: item.id, pointIndex: 3, cursor: 'ew-resize' };
+          }
+          return { id: item.id, pointIndex: 0, cursor: 'default' };
         }
       }
     }
@@ -459,7 +466,7 @@ export function hitTestDrawings(
       if (!s3) continue;
       const leftX = Math.min(s1.x, s2.x);
       const rightX = Math.max(s1.x, s2.x);
-      const boxW = Math.max(40, rightX - leftX);
+      const boxW = Math.max(6, rightX - leftX);
       const topY = Math.min(s1.y, s2.y, s3.y);
       const botY = Math.max(s1.y, s2.y, s3.y);
       if (x >= leftX - 4 && x <= leftX + boxW + 4 && y >= topY - 4 && y <= botY + 4) {
@@ -661,7 +668,7 @@ export function hitTestDrawingsInRect(
       if (!s3) continue;
       const leftX = Math.min(s1.x, s2.x);
       const rightX = Math.max(s1.x, s2.x);
-      const boxW = Math.max(40, rightX - leftX);
+      const boxW = Math.max(6, rightX - leftX);
       const topY = Math.min(s1.y, s2.y, s3.y);
       const botY = Math.max(s1.y, s2.y, s3.y);
       if (rectsOverlap(leftX, topY, leftX + boxW, botY, minX, minY, maxX, maxY)) {

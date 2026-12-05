@@ -1,8 +1,20 @@
-import { Copy, Eye, EyeOff, Lock, SlidersHorizontal, Trash2, Unlock, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  ChevronDown,
+  Copy,
+  Eye,
+  EyeOff,
+  Lock,
+  Pencil,
+  SlidersHorizontal,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_FIB_LEVELS,
   DEFAULT_POSITION_CALC,
+  DEFAULT_POSITION_STATS,
   DRAWING_TOOL_LABELS,
   type DrawingItem,
   type DrawingLineStyle,
@@ -10,11 +22,14 @@ import {
   type FibAlignV,
   type FibLevelConfig,
   type FibLevelsMode,
+  type PositionCalcConfig,
+  type PositionCurrency,
+  type PositionStatsVisibility,
+  type QtyPrecisionOption,
 } from '../types/drawings';
 import { TIMEFRAMES, type InstrumentSpec, type TimeframeId } from '../types/forex';
-import { computePositionMetrics } from '../utils/drawingUtils';
 
-type PropTab = 'style' | 'visibility';
+type PropTab = 'inputs' | 'style' | 'visibility';
 
 interface DrawingSettingsModalProps {
   item: DrawingItem | null;
@@ -26,6 +41,80 @@ interface DrawingSettingsModalProps {
 }
 
 const SWATCHES = ['#E6ECF5', '#2962FF', '#089981', '#F23645', '#F59E0B', '#A855F7', '#06B6D4'];
+const POSITION_CURRENCIES: PositionCurrency[] = ['Default', 'USD', 'EUR', 'GBP', 'JPY'];
+const QTY_PRECISIONS: QtyPrecisionOption[] = ['Default', '0', '1', '2', '3', '4'];
+
+const STATS_OPTIONS: Array<{ key: keyof PositionStatsVisibility; label: string }> = [
+  { key: 'tpPriceOffset', label: 'TP price offset' },
+  { key: 'tpPercentOffset', label: 'TP percent offset' },
+  { key: 'tpTickOffset', label: 'TP tick offset' },
+  { key: 'tpAmount', label: 'TP amount' },
+  { key: 'tpPl', label: 'TP PL' },
+  { key: 'openClosedPl', label: 'Open/closed PL' },
+  { key: 'qty', label: 'Qty' },
+  { key: 'riskRewardRatio', label: 'Risk/reward ratio' },
+  { key: 'slPriceOffset', label: 'SL price offset' },
+  { key: 'slPercentOffset', label: 'SL percent offset' },
+  { key: 'slTickOffset', label: 'SL tick offset' },
+  { key: 'slAmount', label: 'SL amount' },
+  { key: 'slPl', label: 'SL PL' },
+];
+
+function NumericField({
+  value,
+  step,
+  min,
+  decimals,
+  onCommit,
+  className = '',
+}: {
+  value: number;
+  step?: number;
+  min?: number;
+  decimals?: number;
+  onCommit: (next: number) => void;
+  className?: string;
+}) {
+  const formatVal = (v: number) =>
+    decimals !== undefined ? v.toFixed(decimals) : String(v);
+  const [draft, setDraft] = useState<string>(() => formatVal(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(formatVal(value));
+    }
+  }, [value, decimals, focused]);
+
+  return (
+    <input
+      type="number"
+      step={step}
+      min={min}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed) && (min === undefined || parsed >= min)) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = parseFloat(draft);
+        if (Number.isFinite(parsed) && (min === undefined || parsed >= min)) {
+          onCommit(parsed);
+          setDraft(formatVal(parsed));
+        } else {
+          setDraft(formatVal(value));
+        }
+      }}
+      className={`px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-[6px] bg-slate-50 dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] text-slate-900 dark:text-[#D1D4DC] focus:outline-none focus:border-[#2962FF] ${className}`}
+    />
+  );
+}
 
 export function DrawingSettingsModal({
   item,
@@ -35,10 +124,34 @@ export function DrawingSettingsModal({
   onDelete,
   onClose,
 }: DrawingSettingsModalProps) {
-  const [tab, setTab] = useState<PropTab>('style');
+  const isPositionInit = item?.type === 'long' || item?.type === 'short';
+  const [tab, setTab] = useState<PropTab>(isPositionInit ? 'inputs' : 'style');
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [openPopover, setOpenPopover] = useState<
+    'lines' | 'stopColor' | 'targetColor' | 'textColor' | 'stats' | 'template' | null
+  >(null);
+  const [statsAnchor, setStatsAnchor] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  const snapshotRef = useRef<DrawingItem | null>(null);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
+  const statsBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    setTab('style');
+    if (!item) {
+      snapshotRef.current = null;
+      return;
+    }
+    const isPos = item.type === 'long' || item.type === 'short';
+    setTab(isPos ? 'inputs' : 'style');
+    setEditingTitle(false);
+    setOpenPopover(null);
+    snapshotRef.current = {
+      ...item,
+      points: item.points.map((p) => ({ ...p })),
+      positionCalc: item.positionCalc ? { ...item.positionCalc } : undefined,
+      posStatsVisibility: item.posStatsVisibility ? { ...item.posStatsVisibility } : undefined,
+      fibLevels: item.fibLevels ? item.fibLevels.map((l) => ({ ...l })) : undefined,
+      visibleTimeframes: item.visibleTimeframes ? [...item.visibleTimeframes] : undefined,
+    };
   }, [item?.id]);
 
   useEffect(() => {
@@ -46,16 +159,32 @@ export function DrawingSettingsModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        if (openPopover) {
+          setOpenPopover(null);
+          return;
+        }
         onClose();
       }
     };
+    const onMouseDownOutside = (e: MouseEvent) => {
+      if (!openPopover) return;
+      const target = e.target as HTMLElement;
+      if (!target.closest('[data-modal-popover]')) {
+        setOpenPopover(null);
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, onClose]);
+    window.addEventListener('mousedown', onMouseDownOutside);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onMouseDownOutside);
+    };
+  }, [item, onClose, openPopover]);
 
   if (!item) return null;
 
   const isPosition = item.type === 'long' || item.type === 'short';
+  const isLong = item.type === 'long';
   const isTextLike = item.type === 'text' || item.type === 'callout';
   const isLineLike =
     item.type === 'trendline' ||
@@ -84,8 +213,23 @@ export function DrawingSettingsModal({
   const opacity = item.opacity ?? 1;
   const lineStyle = item.lineStyle ?? 'solid';
   const fibLevels: FibLevelConfig[] = item.fibLevels ?? DEFAULT_FIB_LEVELS;
-  const posCalc = item.positionCalc ?? DEFAULT_POSITION_CALC;
-  const metrics = isPosition ? computePositionMetrics(item, spec) : null;
+  const posCalc: PositionCalcConfig = {
+    ...DEFAULT_POSITION_CALC,
+    ...(item.positionCalc ?? {}),
+  };
+  const posStats: PositionStatsVisibility = {
+    ...DEFAULT_POSITION_STATS,
+    ...(item.posStatsVisibility ?? {}),
+  };
+
+  const posLineColor = item.posLineColor ?? '#94A3B8';
+  const posLineOpacity = item.posLineOpacity ?? 0.85;
+  const posStopColor = item.posStopColor ?? '#DF2938';
+  const posStopOpacity = item.posStopOpacity ?? 0.22;
+  const posTargetColor = item.posTargetColor ?? '#089981';
+  const posTargetOpacity = item.posTargetOpacity ?? 0.16;
+  const posTextColor = item.posTextColor ?? '#0B0E14';
+  const posFontSize = item.posFontSize ?? 12;
 
   const allTimeframesVisible = !item.visibleTimeframes || item.visibleTimeframes.length === 0;
 
@@ -110,6 +254,64 @@ export function DrawingSettingsModal({
     onUpdate(item.id, { points: nextPoints });
   };
 
+  const updatePositionPrice = (kind: 'entry' | 'tp' | 'sl', nextVal: number) => {
+    if (!Number.isFinite(nextVal) || item.points.length < 3) return;
+    const [p0, p1, p2] = item.points;
+    if (kind === 'entry') {
+      const nextTp = isLong ? Math.max(nextVal, p1.price) : Math.min(nextVal, p1.price);
+      const nextSl = isLong ? Math.min(nextVal, p2.price) : Math.max(nextVal, p2.price);
+      onUpdate(item.id, {
+        points: [
+          { ...p0, price: nextVal },
+          { ...p1, price: nextTp },
+          { ...p2, price: nextSl },
+        ],
+      });
+    } else if (kind === 'tp') {
+      const clampedTp = isLong ? Math.max(p0.price, nextVal) : Math.min(p0.price, nextVal);
+      onUpdate(item.id, {
+        points: [p0, { ...p1, price: clampedTp }, p2],
+      });
+    } else {
+      const clampedSl = isLong ? Math.min(p0.price, nextVal) : Math.max(p0.price, nextVal);
+      onUpdate(item.id, {
+        points: [p0, p1, { ...p2, price: clampedSl }],
+      });
+    }
+  };
+
+  const updatePositionTicks = (kind: 'tp' | 'sl', rawTicks: number) => {
+    if (!Number.isFinite(rawTicks) || item.points.length < 3) return;
+    const ticks = Math.max(0, Math.round(rawTicks));
+    const entry = item.points[0].price;
+    const delta = ticks * spec.minMove;
+    if (kind === 'tp') {
+      const nextTp = isLong ? entry + delta : entry - delta;
+      updatePositionPrice('tp', nextTp);
+    } else {
+      const nextSl = isLong ? entry - delta : entry + delta;
+      updatePositionPrice('sl', nextSl);
+    }
+  };
+
+  const handleCancel = () => {
+    const snap = snapshotRef.current;
+    if (snap && snap.id === item.id) {
+      onUpdate(item.id, snap);
+    }
+    onClose();
+  };
+
+  const entryPrice = item.points[0]?.price ?? 0;
+  const tpPrice = item.points[1]?.price ?? entryPrice;
+  const slPrice = item.points[2]?.price ?? entryPrice;
+  const tpTicks = Math.round(Math.abs(tpPrice - entryPrice) / spec.minMove);
+  const slTicks = Math.round(Math.abs(slPrice - entryPrice) / spec.minMove);
+
+  const selectedStatsSummary = STATS_OPTIONS.filter((opt) => posStats[opt.key])
+    .map((opt) => opt.label)
+    .join(', ');
+
   return (
     <div
       role="dialog"
@@ -120,14 +322,51 @@ export function DrawingSettingsModal({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
     >
-      <div className="w-full max-w-lg bg-white dark:bg-[#111620] border border-slate-200 dark:border-[#1E2634] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div
+        ref={modalCardRef}
+        className={`w-full ${
+          isPosition ? 'max-w-[388px]' : 'max-w-lg'
+        } bg-white dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] rounded-lg shadow-2xl overflow-visible flex flex-col max-h-[88vh]`}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-[#1E2634]">
-          <div className="flex items-center gap-2 min-w-0">
-            <SlidersHorizontal className="w-4 h-4 text-[#2962FF] shrink-0" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-[#E6ECF5] truncate">
-              {item.name || DRAWING_TOOL_LABELS[item.type]} Settings
-            </h2>
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-[#2A2E39]">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {!isPosition && <SlidersHorizontal className="w-4 h-4 text-[#2962FF] shrink-0" />}
+            {isPosition && editingTitle ? (
+              <input
+                type="text"
+                autoFocus
+                value={item.name ?? ''}
+                placeholder={isLong ? 'Long position' : 'Short position'}
+                onChange={(e) => onUpdate(item.id, { name: e.target.value })}
+                onBlur={() => setEditingTitle(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setEditingTitle(false);
+                }}
+                className="px-2 py-0.5 text-sm font-semibold rounded bg-slate-100 dark:bg-[#1E222D] border border-[#2962FF] text-slate-900 dark:text-[#E6ECF5] focus:outline-none w-44"
+              />
+            ) : (
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h2 className="text-[15px] font-semibold text-slate-900 dark:text-[#E6ECF5] truncate">
+                  {item.name ||
+                    (isPosition
+                      ? isLong
+                        ? 'Long position'
+                        : 'Short position'
+                      : `${DRAWING_TOOL_LABELS[item.type]} Settings`)}
+                </h2>
+                {isPosition && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingTitle(true)}
+                    title="Rename"
+                    className="p-1 rounded text-slate-400 hover:text-slate-800 dark:text-[#787B86] dark:hover:text-white cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button
@@ -137,7 +376,7 @@ export function DrawingSettingsModal({
               className={`p-1.5 rounded cursor-pointer ${
                 item.locked
                   ? 'text-[#2962FF] bg-[#2962FF]/10'
-                  : 'text-slate-500 dark:text-[#8693A6] hover:bg-slate-100 dark:hover:bg-[#18202E]'
+                  : 'text-slate-500 dark:text-[#8693A6] hover:bg-slate-100 dark:hover:bg-[#1E222D]'
               }`}
             >
               {item.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -146,7 +385,7 @@ export function DrawingSettingsModal({
               type="button"
               onClick={() => onUpdate(item.id, { hidden: !item.hidden })}
               title={item.hidden ? 'Show' : 'Hide'}
-              className="p-1.5 rounded text-slate-500 dark:text-[#8693A6] hover:bg-slate-100 dark:hover:bg-[#18202E] cursor-pointer"
+              className="p-1.5 rounded text-slate-500 dark:text-[#8693A6] hover:bg-slate-100 dark:hover:bg-[#1E222D] cursor-pointer"
             >
               {item.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             </button>
@@ -157,7 +396,7 @@ export function DrawingSettingsModal({
                 onClose();
               }}
               title="Duplicate (Ctrl+D)"
-              className="p-1.5 rounded text-slate-500 dark:text-[#8693A6] hover:bg-slate-100 dark:hover:bg-[#18202E] cursor-pointer"
+              className="p-1.5 rounded text-slate-500 dark:text-[#8693A6] hover:bg-slate-100 dark:hover:bg-[#1E222D] cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
@@ -184,20 +423,30 @@ export function DrawingSettingsModal({
         </div>
 
         {/* Sub-tabs */}
-        <div className="flex items-center gap-1 px-4 pt-2.5 border-b border-slate-200 dark:border-[#1E2634]">
-          {(
-            [
-              { id: 'style', label: isPosition ? 'Style & Risk Calc' : 'Style & Coordinates' },
-              { id: 'visibility', label: 'Timeframe Visibility' },
-            ] as const
+        <div className="flex items-center gap-3 px-4 pt-2 border-b border-slate-200 dark:border-[#2A2E39]">
+          {(isPosition
+            ? ([
+                { id: 'inputs', label: 'Inputs' },
+                { id: 'style', label: 'Style' },
+                { id: 'visibility', label: 'Visibility' },
+              ] as const)
+            : ([
+                { id: 'style', label: 'Style & Coordinates' },
+                { id: 'visibility', label: 'Timeframe Visibility' },
+              ] as const)
           ).map((t) => (
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+              onClick={() => {
+                setTab(t.id);
+                setOpenPopover(null);
+              }}
+              className={`px-1 py-2 text-[13px] font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === t.id
-                  ? 'border-[#2962FF] text-[#2962FF] dark:text-[#6694FF]'
+                  ? isPosition
+                    ? 'border-slate-900 dark:border-white text-slate-900 dark:text-white'
+                    : 'border-[#2962FF] text-[#2962FF] dark:text-[#6694FF]'
                   : 'border-transparent text-slate-500 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-[#E6ECF5]'
               }`}
             >
@@ -207,8 +456,686 @@ export function DrawingSettingsModal({
         </div>
 
         {/* Body */}
-        <div className="p-4 overflow-y-auto space-y-4">
-          {tab === 'style' && (
+        <div className="p-4 overflow-y-auto space-y-3.5 flex-1">
+          {isPosition && tab === 'inputs' && (
+            <div className="space-y-3">
+              {/* Account size */}
+              <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Account size
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <NumericField
+                    value={posCalc.accountBalance}
+                    min={0}
+                    step={100}
+                    onCommit={(val) =>
+                      onUpdate(item.id, {
+                        positionCalc: { ...posCalc, accountBalance: val },
+                      })
+                    }
+                    className="w-full"
+                  />
+                  <select
+                    value={posCalc.accountCurrency ?? 'Default'}
+                    onChange={(e) =>
+                      onUpdate(item.id, {
+                        positionCalc: {
+                          ...posCalc,
+                          accountCurrency: e.target.value as PositionCurrency,
+                        },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs rounded-[6px] bg-slate-50 dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] text-slate-900 dark:text-[#D1D4DC] focus:outline-none focus:border-[#2962FF]"
+                  >
+                    {POSITION_CURRENCIES.map((cur) => (
+                      <option key={cur} value={cur}>
+                        {cur}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Lot size */}
+              <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Lot size
+                </label>
+                <div className="w-[108px]">
+                  <NumericField
+                    value={posCalc.lotSize ?? 1}
+                    min={0.0001}
+                    step={1}
+                    onCommit={(val) =>
+                      onUpdate(item.id, {
+                        positionCalc: { ...posCalc, lotSize: Math.max(0.0001, val) },
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </div>
+
+              {/* Risk */}
+              <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Risk
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <NumericField
+                    value={
+                      posCalc.riskMode === 'percent' ? posCalc.riskPercent : posCalc.riskAmount
+                    }
+                    min={0}
+                    step={posCalc.riskMode === 'percent' ? 0.25 : 10}
+                    decimals={posCalc.riskMode === 'percent' ? 2 : undefined}
+                    onCommit={(val) =>
+                      onUpdate(item.id, {
+                        positionCalc:
+                          posCalc.riskMode === 'percent'
+                            ? { ...posCalc, riskPercent: val }
+                            : { ...posCalc, riskAmount: val },
+                      })
+                    }
+                    className="w-full"
+                  />
+                  <select
+                    value={posCalc.riskMode}
+                    onChange={(e) =>
+                      onUpdate(item.id, {
+                        positionCalc: {
+                          ...posCalc,
+                          riskMode: e.target.value as 'percent' | 'amount',
+                        },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs rounded-[6px] bg-slate-50 dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] text-slate-900 dark:text-[#D1D4DC] focus:outline-none focus:border-[#2962FF]"
+                  >
+                    <option value="percent">%</option>
+                    <option value="amount">
+                      {posCalc.accountCurrency && posCalc.accountCurrency !== 'Default'
+                        ? posCalc.accountCurrency
+                        : 'USD'}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Entry price */}
+              <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Entry price
+                </label>
+                <div className="w-[108px]">
+                  <NumericField
+                    value={entryPrice}
+                    step={spec.minMove}
+                    decimals={spec.decimals}
+                    onCommit={(val) => updatePositionPrice('entry', val)}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+
+              {/* Leverage */}
+              <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Leverage
+                </label>
+                <div className="w-[108px]">
+                  <NumericField
+                    value={posCalc.leverage ?? 10000}
+                    min={1}
+                    step={10}
+                    decimals={1}
+                    onCommit={(val) =>
+                      onUpdate(item.id, {
+                        positionCalc: { ...posCalc, leverage: Math.max(1, val) },
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </div>
+
+              {/* PROFIT LEVEL */}
+              <div className="pt-2">
+                <div className="text-[10.5px] font-medium uppercase tracking-wider text-slate-400 dark:text-[#787B86] mb-2">
+                  PROFIT LEVEL
+                </div>
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                    <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                      Ticks
+                    </label>
+                    <div className="w-[108px]">
+                      <NumericField
+                        value={tpTicks}
+                        min={0}
+                        step={1}
+                        onCommit={(val) => updatePositionTicks('tp', val)}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                    <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                      Price
+                    </label>
+                    <div className="w-[108px]">
+                      <NumericField
+                        value={tpPrice}
+                        step={spec.minMove}
+                        decimals={spec.decimals}
+                        onCommit={(val) => updatePositionPrice('tp', val)}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* STOP LEVEL */}
+              <div className="pt-2">
+                <div className="text-[10.5px] font-medium uppercase tracking-wider text-slate-400 dark:text-[#787B86] mb-2">
+                  STOP LEVEL
+                </div>
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                    <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                      Ticks
+                    </label>
+                    <div className="w-[108px]">
+                      <NumericField
+                        value={slTicks}
+                        min={0}
+                        step={1}
+                        onCommit={(val) => updatePositionTicks('sl', val)}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-[120px_1fr] items-center gap-2">
+                    <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                      Price
+                    </label>
+                    <div className="w-[108px]">
+                      <NumericField
+                        value={slPrice}
+                        step={spec.minMove}
+                        decimals={spec.decimals}
+                        onCommit={(val) => updatePositionPrice('sl', val)}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* QTY precision */}
+              <div className="grid grid-cols-[120px_1fr] items-center gap-2 pt-1">
+                <label className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  QTY precision
+                </label>
+                <div className="w-[108px]">
+                  <select
+                    value={posCalc.qtyPrecision ?? 'Default'}
+                    onChange={(e) =>
+                      onUpdate(item.id, {
+                        positionCalc: {
+                          ...posCalc,
+                          qtyPrecision: e.target.value as QtyPrecisionOption,
+                        },
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs rounded-[6px] bg-slate-50 dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] text-slate-900 dark:text-[#D1D4DC] focus:outline-none focus:border-[#2962FF]"
+                  >
+                    {QTY_PRECISIONS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {isPosition && tab === 'style' && (
+            <div className="space-y-3.5">
+              {/* Lines */}
+              <div className="grid grid-cols-[105px_1fr] items-center gap-2 relative" data-modal-popover>
+                <span className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">Lines</span>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'lines' ? null : 'lines'))}
+                    className="inline-flex items-center gap-2 px-2 py-1 rounded-[6px] border border-slate-200 dark:border-[#2A2E39] bg-slate-50 dark:bg-[#131722] hover:border-[#2962FF] cursor-pointer"
+                  >
+                    <span
+                      className="w-5 h-5 rounded-[4px] border border-white/15"
+                      style={{ backgroundColor: posLineColor, opacity: posLineOpacity }}
+                    />
+                    <span
+                      className="w-9 h-[2px]"
+                      style={{ backgroundColor: posLineColor, opacity: posLineOpacity }}
+                    />
+                  </button>
+                  {openPopover === 'lines' && (
+                    <div className="absolute left-[105px] top-9 z-40 w-56 p-3 rounded-lg bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#363A45] shadow-xl space-y-2.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {['#94A3B8', '#E6ECF5', '#2962FF', '#089981', '#F23645', '#F59E0B'].map(
+                          (c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => onUpdate(item.id, { posLineColor: c })}
+                              style={{ backgroundColor: c }}
+                              className={`w-5 h-5 rounded-sm border cursor-pointer ${
+                                posLineColor.toUpperCase() === c
+                                  ? 'ring-2 ring-[#2962FF] border-white'
+                                  : 'border-slate-500/40'
+                              }`}
+                            />
+                          )
+                        )}
+                        <input
+                          type="color"
+                          value={posLineColor}
+                          onChange={(e) =>
+                            onUpdate(item.id, { posLineColor: e.target.value.toUpperCase() })
+                          }
+                          className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400">Opacity</span>
+                        <input
+                          type="range"
+                          min={5}
+                          max={100}
+                          value={Math.round(posLineOpacity * 100)}
+                          onChange={(e) =>
+                            onUpdate(item.id, { posLineOpacity: Number(e.target.value) / 100 })
+                          }
+                          className="flex-1 accent-[#2962FF] cursor-pointer"
+                        />
+                        <span className="text-[11px] font-mono w-8 text-right text-slate-300">
+                          {Math.round(posLineOpacity * 100)}%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4].map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => onUpdate(item.id, { lineWidth: w })}
+                            className={`flex-1 py-1 text-[11px] font-mono rounded cursor-pointer ${
+                              item.lineWidth === w
+                                ? 'bg-[#2962FF] text-white'
+                                : 'bg-slate-100 dark:bg-[#131722] text-slate-600 dark:text-[#B2B5BE]'
+                            }`}
+                          >
+                            {w}px
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {(['solid', 'dashed', 'dotted'] as DrawingLineStyle[]).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => onUpdate(item.id, { lineStyle: st })}
+                            className={`flex-1 py-1 text-[11px] capitalize rounded cursor-pointer ${
+                              lineStyle === st
+                                ? 'bg-[#2962FF] text-white'
+                                : 'bg-slate-100 dark:bg-[#131722] text-slate-600 dark:text-[#B2B5BE]'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Stop color */}
+              <div className="grid grid-cols-[105px_1fr] items-center gap-2 relative" data-modal-popover>
+                <span className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Stop color
+                </span>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover((p) => (p === 'stopColor' ? null : 'stopColor'))}
+                    className="w-8 h-8 rounded-[6px] border border-slate-200 dark:border-[#2A2E39] p-1 bg-slate-50 dark:bg-[#131722] hover:border-[#2962FF] cursor-pointer flex items-center justify-center"
+                  >
+                    <span
+                      className="w-full h-full rounded-[3px] relative overflow-hidden"
+                      style={{
+                        backgroundImage:
+                          'linear-gradient(45deg, #2a2e39 25%, transparent 25%), linear-gradient(-45deg, #2a2e39 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #2a2e39 75%), linear-gradient(-45deg, transparent 75%, #2a2e39 75%)',
+                        backgroundSize: '8px 8px',
+                        backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+                      }}
+                    >
+                      <span
+                        className="absolute inset-0"
+                        style={{ backgroundColor: posStopColor, opacity: Math.max(0.25, posStopOpacity) }}
+                      />
+                    </span>
+                  </button>
+                  {openPopover === 'stopColor' && (
+                    <div className="absolute left-[105px] top-9 z-40 w-52 p-3 rounded-lg bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#363A45] shadow-xl space-y-2.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {['#DF2938', '#F23645', '#EF4444', '#F97316', '#E11D48'].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => onUpdate(item.id, { posStopColor: c })}
+                            style={{ backgroundColor: c }}
+                            className={`w-5 h-5 rounded-sm border cursor-pointer ${
+                              posStopColor.toUpperCase() === c
+                                ? 'ring-2 ring-[#2962FF] border-white'
+                                : 'border-slate-500/40'
+                            }`}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={posStopColor}
+                          onChange={(e) =>
+                            onUpdate(item.id, { posStopColor: e.target.value.toUpperCase() })
+                          }
+                          className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400">Opacity</span>
+                        <input
+                          type="range"
+                          min={5}
+                          max={80}
+                          value={Math.round(posStopOpacity * 100)}
+                          onChange={(e) =>
+                            onUpdate(item.id, { posStopOpacity: Number(e.target.value) / 100 })
+                          }
+                          className="flex-1 accent-[#2962FF] cursor-pointer"
+                        />
+                        <span className="text-[11px] font-mono w-8 text-right text-slate-300">
+                          {Math.round(posStopOpacity * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Target color */}
+              <div className="grid grid-cols-[105px_1fr] items-center gap-2 relative" data-modal-popover>
+                <span className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">
+                  Target color
+                </span>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenPopover((p) => (p === 'targetColor' ? null : 'targetColor'))
+                    }
+                    className="w-8 h-8 rounded-[6px] border border-slate-200 dark:border-[#2A2E39] p-1 bg-slate-50 dark:bg-[#131722] hover:border-[#2962FF] cursor-pointer flex items-center justify-center"
+                  >
+                    <span
+                      className="w-full h-full rounded-[3px] relative overflow-hidden"
+                      style={{
+                        backgroundImage:
+                          'linear-gradient(45deg, #2a2e39 25%, transparent 25%), linear-gradient(-45deg, #2a2e39 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #2a2e39 75%), linear-gradient(-45deg, transparent 75%, #2a2e39 75%)',
+                        backgroundSize: '8px 8px',
+                        backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+                      }}
+                    >
+                      <span
+                        className="absolute inset-0"
+                        style={{
+                          backgroundColor: posTargetColor,
+                          opacity: Math.max(0.25, posTargetOpacity),
+                        }}
+                      />
+                    </span>
+                  </button>
+                  {openPopover === 'targetColor' && (
+                    <div className="absolute left-[105px] top-9 z-40 w-52 p-3 rounded-lg bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#363A45] shadow-xl space-y-2.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {['#089981', '#0D9D84', '#10B981', '#2962FF', '#06B6D4'].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => onUpdate(item.id, { posTargetColor: c })}
+                            style={{ backgroundColor: c }}
+                            className={`w-5 h-5 rounded-sm border cursor-pointer ${
+                              posTargetColor.toUpperCase() === c
+                                ? 'ring-2 ring-[#2962FF] border-white'
+                                : 'border-slate-500/40'
+                            }`}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={posTargetColor}
+                          onChange={(e) =>
+                            onUpdate(item.id, { posTargetColor: e.target.value.toUpperCase() })
+                          }
+                          className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400">Opacity</span>
+                        <input
+                          type="range"
+                          min={5}
+                          max={80}
+                          value={Math.round(posTargetOpacity * 100)}
+                          onChange={(e) =>
+                            onUpdate(item.id, { posTargetOpacity: Number(e.target.value) / 100 })
+                          }
+                          className="flex-1 accent-[#2962FF] cursor-pointer"
+                        />
+                        <span className="text-[11px] font-mono w-8 text-right text-slate-300">
+                          {Math.round(posTargetOpacity * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Text color & font size */}
+              <div className="grid grid-cols-[105px_1fr] items-center gap-2 relative" data-modal-popover>
+                <span className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">Text</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenPopover((p) => (p === 'textColor' ? null : 'textColor'))
+                    }
+                    className="w-8 h-8 rounded-[6px] border border-slate-200 dark:border-[#2A2E39] p-1 bg-slate-50 dark:bg-[#131722] hover:border-[#2962FF] cursor-pointer flex items-center justify-center"
+                  >
+                    <span
+                      className="w-full h-full rounded-[3px]"
+                      style={{ backgroundColor: posTextColor }}
+                    />
+                  </button>
+                  {openPopover === 'textColor' && (
+                    <div className="absolute left-[105px] top-9 z-40 w-44 p-2.5 rounded-lg bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#363A45] shadow-xl flex items-center gap-1.5 flex-wrap">
+                      {['#0B0E14', '#FFFFFF', '#E6ECF5', '#94A3B8', '#0F172A'].map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => {
+                            onUpdate(item.id, { posTextColor: c });
+                            setOpenPopover(null);
+                          }}
+                          style={{ backgroundColor: c }}
+                          className={`w-5 h-5 rounded-sm border cursor-pointer ${
+                            posTextColor.toUpperCase() === c
+                              ? 'ring-2 ring-[#2962FF] border-white'
+                              : 'border-slate-500/40'
+                          }`}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={posTextColor}
+                        onChange={(e) =>
+                          onUpdate(item.id, { posTextColor: e.target.value.toUpperCase() })
+                        }
+                        className="w-5 h-5 p-0 border-0 bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  )}
+                  <select
+                    value={posFontSize}
+                    onChange={(e) =>
+                      onUpdate(item.id, { posFontSize: Number(e.target.value) })
+                    }
+                    className="w-24 px-2.5 py-1.5 text-xs rounded-[6px] bg-slate-50 dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] text-slate-900 dark:text-[#D1D4DC] focus:outline-none focus:border-[#2962FF]"
+                  >
+                    {[10, 11, 12, 13, 14, 16, 18, 20, 24].map((sz) => (
+                      <option key={sz} value={sz}>
+                        {sz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Price labels */}
+              <div className="pt-0.5">
+                <label className="inline-flex items-center gap-2.5 text-[12.5px] text-slate-700 dark:text-[#D1D4DC] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={item.posShowPriceLabels !== false}
+                    onChange={(e) =>
+                      onUpdate(item.id, { posShowPriceLabels: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded accent-white dark:accent-[#E6ECF5]"
+                  />
+                  <span>Price labels</span>
+                </label>
+              </div>
+
+              {/* INFO section */}
+              <div className="pt-2 space-y-3">
+                <div className="text-[10.5px] font-medium uppercase tracking-wider text-slate-400 dark:text-[#787B86]">
+                  INFO
+                </div>
+
+                {/* Stats multi-select dropdown */}
+                <div
+                  className="grid grid-cols-[105px_minmax(0,1fr)] items-center gap-2 relative"
+                  data-modal-popover
+                >
+                  <span className="text-[12.5px] text-slate-600 dark:text-[#B2B5BE]">Stats</span>
+                  <div className="relative min-w-0 w-full max-w-[210px]">
+                    <button
+                      ref={statsBtnRef}
+                      type="button"
+                      onClick={() => {
+                        if (openPopover === 'stats') {
+                          setOpenPopover(null);
+                          return;
+                        }
+                        const rect = statsBtnRef.current?.getBoundingClientRect();
+                        if (rect) {
+                          setStatsAnchor({
+                            left: rect.left,
+                            bottom: window.innerHeight - rect.top + 4,
+                            width: Math.max(210, rect.width),
+                          });
+                        }
+                        setOpenPopover('stats');
+                      }}
+                      className="w-full min-w-0 overflow-hidden flex items-center justify-between gap-2 px-3 py-1.5 text-xs rounded-[6px] bg-slate-50 dark:bg-[#131722] border border-slate-200 dark:border-[#2A2E39] text-slate-900 dark:text-[#D1D4DC] hover:border-[#2962FF] cursor-pointer"
+                    >
+                      <span className="min-w-0 flex-1 text-left truncate">
+                        {selectedStatsSummary || 'None selected'}
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                    </button>
+
+                    {openPopover === 'stats' && statsAnchor && (
+                      <div
+                        style={{
+                          position: 'fixed',
+                          left: statsAnchor.left,
+                          bottom: statsAnchor.bottom,
+                          width: statsAnchor.width,
+                          maxHeight: `${Math.max(160, Math.min(390, window.innerHeight - statsAnchor.bottom - 12))}px`,
+                        }}
+                        className="z-[60] overflow-y-auto py-1.5 rounded-lg bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#363A45] shadow-2xl"
+                      >
+                        {STATS_OPTIONS.map((opt) => (
+                          <label
+                            key={opt.key}
+                            className="flex items-center gap-2.5 px-3 py-1.5 text-[12.5px] text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#2A2E39] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={posStats[opt.key]}
+                              onChange={(e) =>
+                                onUpdate(item.id, {
+                                  posStatsVisibility: {
+                                    ...posStats,
+                                    [opt.key]: e.target.checked,
+                                  },
+                                })
+                              }
+                              className="w-3.5 h-3.5 rounded accent-[#2962FF]"
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact stats mode */}
+                <div>
+                  <label className="inline-flex items-center gap-2.5 text-[12.5px] text-slate-700 dark:text-[#D1D4DC] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(item.posCompactStats)}
+                      onChange={(e) =>
+                        onUpdate(item.id, { posCompactStats: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded accent-[#2962FF]"
+                    />
+                    <span>Compact stats mode</span>
+                  </label>
+                </div>
+
+                {/* Always show stats */}
+                <div>
+                  <label className="inline-flex items-center gap-2.5 text-[12.5px] text-slate-700 dark:text-[#D1D4DC] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(item.posAlwaysShowStats)}
+                      onChange={(e) =>
+                        onUpdate(item.id, { posAlwaysShowStats: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded accent-[#2962FF]"
+                    />
+                    <span>Always show stats</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!isPosition && tab === 'style' && (
             <>
               {/* Label / Name */}
               <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2">
@@ -689,154 +1616,9 @@ export function DrawingSettingsModal({
                 </div>
               )}
 
-              {/* Long / Short Exact Prices & Lot Size Calculator */}
               {isPosition && item.points.length >= 3 && (
-                <div className="pt-2 border-t border-slate-200 dark:border-[#1E2634] space-y-3">
-                  <div className="text-xs font-semibold text-slate-800 dark:text-[#E6ECF5]">
-                    Price Levels
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[11px] text-slate-500 dark:text-[#8693A6] mb-1">
-                        Entry
-                      </label>
-                      <input
-                        type="number"
-                        step={spec.minMove}
-                        value={Number(item.points[0].price.toFixed(spec.decimals))}
-                        onChange={(e) => updatePointPrice(0, e.target.value)}
-                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5] focus:outline-none focus:border-[#2962FF]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#089981] mb-1">
-                        Take Profit
-                      </label>
-                      <input
-                        type="number"
-                        step={spec.minMove}
-                        value={Number(item.points[1].price.toFixed(spec.decimals))}
-                        onChange={(e) => updatePointPrice(1, e.target.value)}
-                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5] focus:outline-none focus:border-[#089981]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#F23645] mb-1">
-                        Stop Loss
-                      </label>
-                      <input
-                        type="number"
-                        step={spec.minMove}
-                        value={Number(item.points[2].price.toFixed(spec.decimals))}
-                        onChange={(e) => updatePointPrice(2, e.target.value)}
-                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5] focus:outline-none focus:border-[#F23645]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="text-xs font-semibold text-slate-800 dark:text-[#E6ECF5] pt-1">
-                    Position Size & Risk Calculator
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[11px] text-slate-500 dark:text-[#8693A6] mb-1">
-                        Account ($)
-                      </label>
-                      <input
-                        type="number"
-                        min={10}
-                        step={100}
-                        value={posCalc.accountBalance}
-                        onChange={(e) =>
-                          onUpdate(item.id, {
-                            positionCalc: {
-                              ...posCalc,
-                              accountBalance: Math.max(0, Number(e.target.value) || 0),
-                            },
-                          })
-                        }
-                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500 dark:text-[#8693A6] mb-1">
-                        Risk Mode
-                      </label>
-                      <div className="flex rounded border border-slate-200 dark:border-[#1E2634] bg-slate-100 dark:bg-[#0B0E14] p-0.5">
-                        {(['percent', 'amount'] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() =>
-                              onUpdate(item.id, {
-                                positionCalc: { ...posCalc, riskMode: m },
-                              })
-                            }
-                            className={`flex-1 py-1 text-[11px] font-mono rounded-sm cursor-pointer ${
-                              posCalc.riskMode === m
-                                ? 'bg-[#2962FF] text-white'
-                                : 'text-slate-600 dark:text-[#8693A6]'
-                            }`}
-                          >
-                            {m === 'percent' ? '%' : '$'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500 dark:text-[#8693A6] mb-1">
-                        {posCalc.riskMode === 'percent' ? 'Risk (%)' : 'Risk ($)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0.1}
-                        step={posCalc.riskMode === 'percent' ? 0.25 : 10}
-                        value={
-                          posCalc.riskMode === 'percent' ? posCalc.riskPercent : posCalc.riskAmount
-                        }
-                        onChange={(e) => {
-                          const v = Math.max(0, Number(e.target.value) || 0);
-                          onUpdate(item.id, {
-                            positionCalc:
-                              posCalc.riskMode === 'percent'
-                                ? { ...posCalc, riskPercent: v }
-                                : { ...posCalc, riskAmount: v },
-                          });
-                        }}
-                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums rounded bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#1E2634] text-slate-900 dark:text-[#E6ECF5]"
-                      />
-                    </div>
-                  </div>
-
-                  {metrics && (
-                    <div className="grid grid-cols-4 gap-2 p-2.5 rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] font-mono tabular-nums">
-                      <div>
-                        <div className="text-[10px] text-slate-500 dark:text-[#8693A6]">Lot Size</div>
-                        <div className="text-xs font-semibold text-slate-900 dark:text-[#E6ECF5]">
-                          {metrics.lotSize !== null ? metrics.lotSize.toFixed(2) : '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-500 dark:text-[#8693A6]">R:R Ratio</div>
-                        <div className="text-xs font-semibold text-slate-900 dark:text-[#E6ECF5]">
-                          {metrics.rrRatio !== null ? `1:${metrics.rrRatio.toFixed(2)}` : '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#F23645]">Risk</div>
-                        <div className="text-xs font-semibold text-[#F23645]">
-                          -${metrics.riskDollars.toFixed(0)} ({metrics.riskPips.toFixed(1)}p)
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#089981]">Reward</div>
-                        <div className="text-xs font-semibold text-[#089981]">
-                          +${metrics.rewardDollars !== null ? metrics.rewardDollars.toFixed(0) : '0'} (
-                          {metrics.rewardPips.toFixed(1)}p)
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                <div className="text-xs text-slate-500 dark:text-[#8693A6]">
+                  Position inputs and styles are in the Inputs and Style tabs.
                 </div>
               )}
             </>
@@ -895,15 +1677,77 @@ export function DrawingSettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end px-4 py-2.5 border-t border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0D1119]">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded text-xs font-semibold bg-[#2962FF] text-white hover:bg-[#1E53E5] transition-colors cursor-pointer"
-          >
-            Done
-          </button>
-        </div>
+        {isPosition ? (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 dark:border-[#2A2E39] bg-white dark:bg-[#131722] rounded-b-lg">
+            <div className="relative" data-modal-popover>
+              <button
+                type="button"
+                onClick={() => setOpenPopover((p) => (p === 'template' ? null : 'template'))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-slate-200 dark:border-[#2A2E39] text-xs font-medium text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#1E222D] cursor-pointer"
+              >
+                <span>Template</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              {openPopover === 'template' && (
+                <div className="absolute left-0 bottom-9 z-50 w-40 py-1 rounded-lg bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#363A45] shadow-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdate(item.id, {
+                        positionCalc: { ...DEFAULT_POSITION_CALC },
+                        posLineColor: '#94A3B8',
+                        posLineOpacity: 0.85,
+                        lineWidth: 1,
+                        lineStyle: 'solid',
+                        posStopColor: '#DF2938',
+                        posStopOpacity: 0.22,
+                        posTargetColor: '#089981',
+                        posTargetOpacity: 0.16,
+                        posTextColor: '#0B0E14',
+                        posFontSize: 12,
+                        posShowPriceLabels: true,
+                        posStatsVisibility: { ...DEFAULT_POSITION_STATS },
+                        posCompactStats: false,
+                        posAlwaysShowStats: false,
+                      });
+                      setOpenPopover(null);
+                    }}
+                    className="w-full text-left px-3 py-1.5 text-xs text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#2A2E39] cursor-pointer"
+                  >
+                    Apply defaults
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="px-4 py-1.5 rounded-[6px] border border-slate-200 dark:border-[#2A2E39] text-xs font-semibold text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#1E222D] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 rounded-[6px] text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-[#131722] hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                Ok
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-end px-4 py-2.5 border-t border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0D1119]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 rounded text-xs font-semibold bg-[#2962FF] text-white hover:bg-[#1E53E5] transition-colors cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

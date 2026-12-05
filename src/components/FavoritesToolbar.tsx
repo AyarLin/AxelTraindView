@@ -43,7 +43,7 @@ function renderToolIcon(tool: DrawingToolType) {
   switch (tool) {
     case 'arrow':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
           <line x1="6.4" y1="17.6" x2="17.6" y2="6.4" />
           <polygon points="15.8,8.2 10.6,9.5 14.5,13.4" fill="currentColor" stroke="none" />
           <circle cx="5" cy="19" r="2" />
@@ -52,7 +52,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'rectangle':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
           <line x1="7" y1="5" x2="17" y2="5" />
           <line x1="19" y1="7" x2="19" y2="17" />
           <line x1="17" y1="19" x2="7" y2="19" />
@@ -65,7 +65,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'fib':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="4" y1="6" x2="20" y2="6" />
           <line x1="4" y1="10" x2="16" y2="10" />
           <line x1="4" y1="14" x2="20" y2="14" />
@@ -76,7 +76,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'trendline':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
           <circle cx="5" cy="19" r="2" />
           <circle cx="19" cy="5" r="2" />
@@ -84,7 +84,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'long':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
           <line x1="7" y1="6" x2="20" y2="6" />
           <line x1="4" y1="12.5" x2="20" y2="12.5" />
           <line x1="7" y1="18.5" x2="20" y2="18.5" />
@@ -95,7 +95,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'short':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
           <line x1="7" y1="5.5" x2="20" y2="5.5" />
           <line x1="4" y1="11.5" x2="20" y2="11.5" />
           <line x1="7" y1="18.5" x2="20" y2="18.5" />
@@ -116,10 +116,10 @@ function renderToolIcon(tool: DrawingToolType) {
         </svg>
       );
     case 'eraser':
-      return <Eraser className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <Eraser className="w-7 h-7" strokeWidth={1.6} />;
     case 'ray':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="10.5" y2="13.5" />
           <line x1="13.5" y1="10.5" x2="20" y2="4" />
           <circle cx="5" cy="19" r="2" />
@@ -128,7 +128,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'info_line':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
           <circle cx="5" cy="19" r="2" />
           <circle cx="19" cy="5" r="2" />
@@ -137,7 +137,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'extended':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="3.5" y1="20.5" x2="7.5" y2="16.5" />
           <line x1="10.5" y1="13.5" x2="13.5" y2="10.5" />
           <line x1="16.5" y1="7.5" x2="20.5" y2="3.5" />
@@ -147,7 +147,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'trend_angle':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="6.5" y1="17.5" x2="17.5" y2="6.5" />
           <line x1="7" y1="19" x2="20.5" y2="19" />
           <path d="M 11.5 19 A 6.5 6.5 0 0 0 9.6 14.4" />
@@ -157,7 +157,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'horizontal':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="3" y1="12" x2="10" y2="12" />
           <line x1="14" y1="12" x2="21" y2="12" />
           <circle cx="12" cy="12" r="2" />
@@ -165,14 +165,14 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'horizontal_ray':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="7" y1="12" x2="21" y2="12" />
           <circle cx="5" cy="12" r="2" />
         </svg>
       );
     case 'vertical':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="12" y1="3" x2="12" y2="10" />
           <line x1="12" y1="14" x2="12" y2="21" />
           <circle cx="12" cy="12" r="2" />
@@ -180,7 +180,7 @@ function renderToolIcon(tool: DrawingToolType) {
       );
     case 'crossline':
       return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
           <line x1="3" y1="12" x2="10" y2="12" />
           <line x1="14" y1="12" x2="21" y2="12" />
           <line x1="12" y1="3" x2="12" y2="10" />
@@ -189,17 +189,17 @@ function renderToolIcon(tool: DrawingToolType) {
         </svg>
       );
     case 'path':
-      return <Spline className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <Spline className="w-7 h-7" strokeWidth={1.6} />;
     case 'brush':
-      return <Brush className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <Brush className="w-7 h-7" strokeWidth={1.6} />;
     case 'text':
-      return <Type className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <Type className="w-7 h-7" strokeWidth={1.6} />;
     case 'callout':
-      return <MessageSquare className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <MessageSquare className="w-7 h-7" strokeWidth={1.6} />;
     case 'measure':
-      return <Ruler className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <Ruler className="w-7 h-7" strokeWidth={1.6} />;
     default:
-      return <TrendingUp className="w-[17px] h-[17px]" strokeWidth={1.6} />;
+      return <TrendingUp className="w-7 h-7" strokeWidth={1.6} />;
   }
 }
 
@@ -277,7 +277,7 @@ export function FavoritesToolbar({
         }}
         title="Drag toolbar"
         aria-label="Drag favorites toolbar"
-        className="w-5 h-8 mr-0.5 flex items-center justify-center text-slate-400 dark:text-[#686C77] hover:text-slate-600 dark:hover:text-[#A3A7B3] cursor-grab active:cursor-grabbing"
+        className="w-5 h-9 mr-0.5 flex items-center justify-center text-slate-400 dark:text-[#686C77] hover:text-slate-600 dark:hover:text-[#A3A7B3] cursor-grab active:cursor-grabbing"
       >
         <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
           <circle cx="3" cy="2.5" r="1" />
@@ -303,7 +303,7 @@ export function FavoritesToolbar({
             onClick={() => onSelectTool(toolId)}
             title={meta.label}
             aria-label={meta.label}
-            className={`w-8 h-8 rounded-[6px] flex items-center justify-center transition-colors cursor-pointer ${
+            className={`w-9 h-9 rounded-[6px] flex items-center justify-center transition-colors cursor-pointer ${
               active
                 ? 'bg-[#2962FF]/15 text-[#2962FF] dark:bg-[#2962FF]/22 dark:text-[#6694FF]'
                 : 'text-slate-600 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-white/[0.08] hover:text-slate-900 dark:hover:text-white'

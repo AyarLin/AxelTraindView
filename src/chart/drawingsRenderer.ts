@@ -1,11 +1,12 @@
 import {
   DEFAULT_FIB_LEVELS,
+  DEFAULT_POSITION_STATS,
   type DrawingItem,
   type DrawingLineStyle,
   type DrawingPoint,
 } from '../types/drawings';
 import type { CandleBar, InstrumentSpec } from '../types/forex';
-import { computePositionMetrics } from '../utils/drawingUtils';
+import { simulatePositionTrade } from '../utils/drawingUtils';
 import { logicalToX, priceToY, timeToLogical } from './chartMath';
 
 export interface DrawingsRenderParams {
@@ -91,6 +92,129 @@ function drawArrowHead(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.stroke();
+  ctx.restore();
+}
+
+function drawPositionHandle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  shape: 'circle' | 'square',
+  strokeColor: string,
+  lineWidth: number,
+  locked?: boolean
+) {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.fillStyle = locked ? '#334155' : '#0B0E14';
+  ctx.strokeStyle = locked ? '#94A3B8' : strokeColor;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  if (shape === 'circle') {
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
+  } else {
+    const size = 9;
+    ctx.roundRect(x - size * 0.5, y - size * 0.5, size, size, 2.5);
+  }
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDashedTradeArrow(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  strokeColor: string
+) {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  if (dist < 2) return;
+
+  ctx.save();
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 1.25;
+  ctx.lineCap = 'round';
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  if (dist >= 10) {
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLen = 7;
+    const a1 = angle - Math.PI / 6;
+    const a2 = angle + Math.PI / 6;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(x2 - headLen * Math.cos(a1), y2 - headLen * Math.sin(a1));
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x2 - headLen * Math.cos(a2), y2 - headLen * Math.sin(a2));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function measurePositionPill(
+  ctx: CanvasRenderingContext2D,
+  lines: string[],
+  fontSize = 11.5
+): { width: number; height: number; lineHeight: number; padY: number } {
+  ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  const maxTextW = Math.max(0, ...lines.map((line) => ctx.measureText(line).width));
+  const padX = 9;
+  const padY = lines.length > 1 ? 5 : 4;
+  const lineHeight = Math.round(fontSize * 1.22);
+  return {
+    width: Math.ceil(maxTextW + padX * 2),
+    height: lines.length * lineHeight + padY * 2 - (lines.length > 1 ? 1 : 0),
+    lineHeight,
+    padY,
+  };
+}
+
+function drawPositionPill(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  y: number,
+  lines: string[],
+  bgColor: string,
+  textColor: string,
+  borderColor: string | null,
+  plotWidth: number,
+  fontSize = 11.5
+) {
+  if (lines.length === 0) return;
+  ctx.save();
+  ctx.setLineDash([]);
+  const { width, height, lineHeight, padY } = measurePositionPill(ctx, lines, fontSize);
+  const clampedCenterX =
+    plotWidth > width + 8
+      ? Math.max(width * 0.5 + 4, Math.min(plotWidth - width * 0.5 - 4, centerX))
+      : centerX;
+  const pillX = clampedCenterX - width * 0.5;
+
+  ctx.fillStyle = bgColor;
+  ctx.beginPath();
+  ctx.roundRect(pillX, y, width, height, 4);
+  ctx.fill();
+
+  if (borderColor) {
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = textColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  for (let i = 0; i < lines.length; i++) {
+    const ty = y + padY + lineHeight * (i + 0.5) - (lines.length > 1 ? 0.5 : 0);
+    ctx.fillText(lines[i], clampedCenterX, ty);
+  }
   ctx.restore();
 }
 
@@ -737,73 +861,253 @@ export function drawDrawingsOnCanvas({
         continue;
       }
 
+      const sim = simulatePositionTrade(rawItem, points, candles, tfSeconds, spec);
+      if (!sim) {
+        ctx.restore();
+        continue;
+      }
+
       const leftX = Math.min(s1.x, s2.x);
       const rightX = Math.max(s1.x, s2.x);
-      const boxW = Math.max(40, rightX - leftX);
-      const metrics = computePositionMetrics(rawItem, spec);
-      const rr = metrics?.rrRatio !== null && metrics?.rrRatio !== undefined
-        ? metrics.rrRatio.toFixed(2)
-        : '—';
-      const tpPips = metrics ? metrics.rewardPips.toFixed(1) : '0.0';
-      const slPips = metrics ? metrics.riskPips.toFixed(1) : '0.0';
+      const boxW = Math.max(6, rightX - leftX);
+      const boxRightX = leftX + boxW;
+
+      const stopFillColor = rawItem.posStopColor ?? '#DF2938';
+      const stopFillOpacity = rawItem.posStopOpacity ?? 0.22;
+      const targetFillColor = rawItem.posTargetColor ?? '#089981';
+      const targetFillOpacity = rawItem.posTargetOpacity ?? 0.16;
+      const entryLineColor = rawItem.posLineColor ?? (isDark ? '#94A3B8' : '#64748B');
+      const entryLineOpacity = rawItem.posLineOpacity ?? 0.85;
+      const posTextColor = rawItem.posTextColor ?? '#0B0E14';
+      const posFontSize = rawItem.posFontSize ?? 12;
+      const statsCfg = { ...DEFAULT_POSITION_STATS, ...(rawItem.posStatsVisibility ?? {}) };
+      const compactStats = Boolean(rawItem.posCompactStats);
+      const showStats = showHandles || Boolean(rawItem.posAlwaysShowStats);
 
       ctx.setLineDash([]);
 
-      const tpY = Math.min(s1.y, s2.y);
-      const tpH = Math.abs(s2.y - s1.y);
-      ctx.fillStyle = '#089981';
-      ctx.globalAlpha = 0.18 * baseAlpha;
-      ctx.fillRect(leftX, tpY, boxW, tpH);
-      ctx.globalAlpha = baseAlpha;
-      ctx.strokeStyle = '#089981';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(leftX, tpY, boxW, tpH);
-
-      const slY = Math.min(s1.y, s3.y);
+      // 1. SL & TP translucent zones
+      const slTopY = Math.min(s1.y, s3.y);
       const slH = Math.abs(s3.y - s1.y);
-      ctx.fillStyle = '#F23645';
-      ctx.globalAlpha = 0.18 * baseAlpha;
-      ctx.fillRect(leftX, slY, boxW, slH);
-      ctx.globalAlpha = baseAlpha;
-      ctx.strokeStyle = '#F23645';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(leftX, slY, boxW, slH);
-
-      ctx.strokeStyle = '#94A3B8';
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.moveTo(leftX, s1.y);
-      ctx.lineTo(leftX + boxW, s1.y);
-      ctx.stroke();
-
-      const lotText =
-        metrics?.lotSize !== null && metrics?.lotSize !== undefined
-          ? ` · ${metrics.lotSize.toFixed(2)}L`
-          : '';
-      const badgeLabel = `${rawItem.type === 'long' ? 'L' : 'S'} R:R ${rr} (${tpPips}/${slPips}p)${lotText}`;
-
-      ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
-      const badgeW = Math.max(118, ctx.measureText(badgeLabel).width + 14);
-
-      ctx.fillStyle = 'rgba(17, 22, 32, 0.92)';
-      ctx.strokeStyle = '#2B3548';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(leftX + 6, s1.y - 10, badgeW, 19, 3);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#E6ECF5';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText(badgeLabel, leftX + 12, s1.y + 3);
-
-      if (showHandles) {
-        const handleRightX = Math.max(s2.x, leftX + boxW);
-        drawAnchorHandle(ctx, s1.x, s1.y, '#E6ECF5', rawItem.locked);
-        drawAnchorHandle(ctx, handleRightX, s2.y, '#089981', rawItem.locked);
-        drawAnchorHandle(ctx, handleRightX, s3.y, '#F23645', rawItem.locked);
+      if (slH > 0.5 && stopFillOpacity > 0) {
+        ctx.fillStyle = stopFillColor;
+        ctx.globalAlpha = stopFillOpacity * baseAlpha;
+        ctx.fillRect(leftX, slTopY, boxW, slH);
       }
+
+      const tpTopY = Math.min(s1.y, s2.y);
+      const tpH = Math.abs(s2.y - s1.y);
+      if (tpH > 0.5 && targetFillOpacity > 0) {
+        ctx.fillStyle = targetFillColor;
+        ctx.globalAlpha = targetFillOpacity * baseAlpha;
+        ctx.fillRect(leftX, tpTopY, boxW, tpH);
+      }
+
+      // 2. When candle touches entry level: highlight active segment (2x base zone opacity, e.g. 15% -> 30%) & draw MT4/MT5 dashed arrow using Lines color & opacity
+      if (sim.triggered && sim.entryHitTime !== null && sim.exitTime !== null && sim.exitPrice !== null) {
+        const hitPt = project(sim.entryHitTime, points[0].price);
+        const exitPt = project(sim.exitTime, sim.exitPrice);
+        if (hitPt && exitPt) {
+          const hitX = Math.max(leftX, Math.min(boxRightX, hitPt.x));
+          const exitX = Math.max(hitX, Math.min(boxRightX, exitPt.x));
+          const isWinning = sim.outcome === 'tp' || (sim.outcome === 'open' && sim.pnlPriceDiff >= 0);
+
+          const baseZoneOpacity = isWinning ? targetFillOpacity : stopFillOpacity;
+          const desiredActiveOpacity = Math.min(1, baseZoneOpacity * 2);
+          const activeOverlayOpacity = Math.max(
+            0,
+            (desiredActiveOpacity - baseZoneOpacity) / Math.max(0.01, 1 - baseZoneOpacity)
+          );
+
+          const activeTopY = Math.min(s1.y, exitPt.y);
+          const activeH = Math.abs(exitPt.y - s1.y);
+          if (exitX > hitX && activeH > 0.5 && activeOverlayOpacity > 0) {
+            ctx.fillStyle = isWinning ? targetFillColor : stopFillColor;
+            ctx.globalAlpha = activeOverlayOpacity * baseAlpha;
+            ctx.fillRect(hitX, activeTopY, exitX - hitX, activeH);
+          }
+
+          if (entryLineOpacity > 0) {
+            ctx.globalAlpha = entryLineOpacity * baseAlpha;
+            drawDashedTradeArrow(ctx, hitX, s1.y, exitX, exitPt.y, entryLineColor);
+          }
+        }
+      }
+
+      // 3. Thin SL outer edge line & crisp Entry middle line
+      ctx.globalAlpha = baseAlpha;
+      const slEdgeY = Math.round(s3.y) + 0.5;
+      ctx.strokeStyle = stopFillColor;
+      ctx.globalAlpha = 0.65 * baseAlpha;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(leftX, slEdgeY);
+      ctx.lineTo(boxRightX, slEdgeY);
+      ctx.stroke();
+
+      ctx.globalAlpha = entryLineOpacity * baseAlpha;
+      const entryEdgeY = Math.round(s1.y) + 0.5;
+      ctx.strokeStyle = entryLineColor;
+      ctx.lineWidth = Math.max(1, rawItem.lineWidth || 1.15);
+      applyLineDash(ctx, rawItem.lineStyle);
+      ctx.beginPath();
+      ctx.moveTo(leftX, entryEdgeY);
+      ctx.lineTo(boxRightX, entryEdgeY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 4. Handles on hover/select
+      if (showHandles) {
+        const handleLineWidth = isSelected ? 2 : 1.5;
+        const handleColor = '#2962FF';
+
+        drawPositionHandle(ctx, leftX, s1.y, 'circle', handleColor, handleLineWidth, rawItem.locked);
+        drawPositionHandle(ctx, leftX, s2.y, 'square', handleColor, handleLineWidth, rawItem.locked);
+        drawPositionHandle(ctx, leftX, s3.y, 'square', handleColor, handleLineWidth, rawItem.locked);
+        drawPositionHandle(ctx, boxRightX, s1.y, 'square', handleColor, handleLineWidth, rawItem.locked);
+      }
+
+      // 5. Stats pills (on hover/select OR Always show stats)
+      if (showStats) {
+        const fmtAmt = (val: number) => parseFloat(val.toFixed(2)).toString();
+        const fmtPips = (val: number) => parseFloat(val.toFixed(1)).toString();
+        const rrStr =
+          sim.metrics.rrRatio !== null ? sim.metrics.rrRatio.toFixed(2) : '—';
+        const pnlPrefix =
+          sim.triggered && (sim.outcome === 'tp' || sim.outcome === 'sl')
+            ? 'Closed PnL'
+            : 'Open PnL';
+
+        // Stop pill segments
+        const slOffsets: string[] = [];
+        if (statsCfg.slPriceOffset) slOffsets.push(sim.riskDist.toFixed(spec.decimals));
+        if (statsCfg.slPercentOffset) slOffsets.push(`(${sim.riskPct.toFixed(3)}%)`);
+        if (statsCfg.slTickOffset) slOffsets.push(fmtPips(sim.metrics.riskPips));
+        const slParts: string[] = [];
+        if (slOffsets.length > 0) {
+          slParts.push(`${compactStats ? 'SL: ' : 'Stop: '}${slOffsets.join(' ')}`);
+        }
+        if (statsCfg.slAmount) {
+          slParts.push(`${compactStats ? 'Amt' : 'Amount'}: ${fmtAmt(sim.stopAmount)}`);
+        }
+        if (statsCfg.slPl) {
+          slParts.push(`${compactStats ? 'PL' : 'SL PL'}: -${fmtAmt(sim.metrics.riskDollars)}`);
+        }
+        const stopLines = slParts.length > 0 ? [slParts.join(', ')] : [];
+
+        // Target pill segments
+        const tpOffsets: string[] = [];
+        if (statsCfg.tpPriceOffset) tpOffsets.push(sim.rewardDist.toFixed(spec.decimals));
+        if (statsCfg.tpPercentOffset) tpOffsets.push(`(${sim.rewardPct.toFixed(3)}%)`);
+        if (statsCfg.tpTickOffset) tpOffsets.push(fmtPips(sim.metrics.rewardPips));
+        const tpParts: string[] = [];
+        if (tpOffsets.length > 0) {
+          tpParts.push(`${compactStats ? 'TP: ' : 'Target: '}${tpOffsets.join(' ')}`);
+        }
+        if (statsCfg.tpAmount) {
+          tpParts.push(`${compactStats ? 'Amt' : 'Amount'}: ${fmtAmt(sim.targetAmount)}`);
+        }
+        if (statsCfg.tpPl) {
+          tpParts.push(
+            `${compactStats ? 'PL' : 'TP PL'}: +${fmtAmt(sim.metrics.rewardDollars ?? 0)}`
+          );
+        }
+        const targetLines = tpParts.length > 0 ? [tpParts.join(', ')] : [];
+
+        // Center pill segments
+        const centerLine1Parts: string[] = [];
+        if (statsCfg.openClosedPl) {
+          centerLine1Parts.push(
+            `${compactStats ? 'PnL' : pnlPrefix}: ${sim.pnlPriceDiff.toFixed(spec.decimals)}`
+          );
+        }
+        if (statsCfg.qty) {
+          centerLine1Parts.push(`Qty: ${sim.qtyFormatted}`);
+        }
+        const centerLines: string[] = [];
+        if (compactStats) {
+          const allCompact = [...centerLine1Parts];
+          if (statsCfg.riskRewardRatio) allCompact.push(`R/R: ${rrStr}`);
+          if (allCompact.length > 0) centerLines.push(allCompact.join(', '));
+        } else {
+          if (centerLine1Parts.length > 0) centerLines.push(centerLine1Parts.join(', '));
+          if (statsCfg.riskRewardRatio) centerLines.push(`Risk/reward ratio: ${rrStr}`);
+        }
+
+        const pillFontSize = compactStats ? Math.max(10, posFontSize - 1) : posFontSize;
+        const stopMetrics =
+          stopLines.length > 0 ? measurePositionPill(ctx, stopLines, pillFontSize) : null;
+        const targetMetrics =
+          targetLines.length > 0 ? measurePositionPill(ctx, targetLines, pillFontSize) : null;
+        const centerMetrics =
+          centerLines.length > 0 ? measurePositionPill(ctx, centerLines, pillFontSize) : null;
+
+        const centerX = leftX + boxW * 0.5;
+        const tpOnBottom = s2.y >= s1.y;
+        const slOnTop = s3.y < s1.y;
+
+        if (stopMetrics) {
+          const stopPillY = slOnTop ? s3.y - stopMetrics.height - 10 : s3.y + 10;
+          drawPositionPill(
+            ctx,
+            centerX,
+            stopPillY,
+            stopLines,
+            stopFillColor,
+            posTextColor,
+            null,
+            plotWidth,
+            pillFontSize
+          );
+        }
+
+        const centerPillY = centerMetrics
+          ? tpOnBottom
+            ? s1.y + 10
+            : s1.y - centerMetrics.height - 10
+          : s1.y;
+
+        if (centerMetrics) {
+          const isCenterLoss =
+            sim.triggered && (sim.outcome === 'sl' || sim.pnlPriceDiff < 0);
+          drawPositionPill(
+            ctx,
+            centerX,
+            centerPillY,
+            centerLines,
+            isCenterLoss ? stopFillColor : targetFillColor,
+            posTextColor,
+            'rgba(255, 255, 255, 0.85)',
+            plotWidth,
+            pillFontSize
+          );
+        }
+
+        if (targetMetrics) {
+          const targetPillY = tpOnBottom
+            ? Math.max(
+                s2.y + 10,
+                centerMetrics ? centerPillY + centerMetrics.height + 6 : s2.y + 10
+              )
+            : Math.min(
+                s2.y - targetMetrics.height - 10,
+                centerMetrics ? centerPillY - targetMetrics.height - 6 : s2.y - targetMetrics.height - 10
+              );
+          drawPositionPill(
+            ctx,
+            centerX,
+            targetPillY,
+            targetLines,
+            targetFillColor,
+            posTextColor,
+            null,
+            plotWidth,
+            pillFontSize
+          );
+        }
+      }
+
       ctx.restore();
       continue;
     }

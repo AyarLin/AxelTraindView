@@ -54,6 +54,8 @@ import { SelectedDrawingBar } from './SelectedDrawingBar';
 
 export interface ForexChartHandle {
   resetZoom: () => void;
+  undo: () => void;
+  redo: () => void;
 }
 
 function UtcClockBadge({ timezone }: { timezone: ChartTimezone }) {
@@ -160,6 +162,7 @@ interface ForexChartProps {
   onToggleMagnet: () => void;
   onDrawingToolActiveChange?: (active: boolean) => void;
   onAnchorDragChange?: (dragging: boolean) => void;
+  onHistoryChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
   loading: boolean;
   loadingHistory?: boolean;
   error: string | null;
@@ -183,6 +186,7 @@ export function ForexChart({
   onToggleMagnet,
   onDrawingToolActiveChange,
   onAnchorDragChange,
+  onHistoryChange,
   loading,
   loadingHistory = false,
   error,
@@ -330,6 +334,13 @@ export function ForexChart({
     setSelectedDrawingIds((cur) => cur.filter((id) => next.some((d) => d.id === id)));
     setHistoryVersion((v) => v + 1);
   }, []);
+
+  useEffect(() => {
+    onHistoryChange?.({
+      canUndo: undoStackRef.current.length > 0,
+      canRedo: redoStackRef.current.length > 0,
+    });
+  }, [drawings, instrument, onHistoryChange]);
 
   const handleAddDrawing = useCallback(
     (item: DrawingItem) => {
@@ -590,8 +601,10 @@ export function ForexChart({
     ref,
     () => ({
       resetZoom: handleResetZoom,
+      undo: handleUndo,
+      redo: handleRedo,
     }),
-    [handleResetZoom]
+    [handleResetZoom, handleUndo, handleRedo]
   );
 
   const needsSetup = status !== null && !status.configured;

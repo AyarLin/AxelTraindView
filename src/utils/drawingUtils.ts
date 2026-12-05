@@ -7,12 +7,15 @@ import {
   type ToolStylePreset,
   type ToolStylePresetsMap,
 } from '../types/drawings';
+import { timeToLogical } from '../chart/chartMath';
 import {
   TIMEFRAMES,
+  type CandleBar,
   type InstrumentId,
   type InstrumentSpec,
   type TimeframeId,
 } from '../types/forex';
+import type { DrawingPoint } from '../types/drawings';
 
 const FAVORITES_KEY = 'vantagefx:favorite-tools:v1';
 const TOOL_PRESETS_KEY = 'vantagefx:tool-style-presets:v1';
@@ -124,6 +127,18 @@ const STYLE_KEYS: readonly (keyof ToolStylePreset)[] = [
   'fontSize',
   'showBackground',
   'positionCalc',
+  'posLineColor',
+  'posLineOpacity',
+  'posStopColor',
+  'posStopOpacity',
+  'posTargetColor',
+  'posTargetOpacity',
+  'posTextColor',
+  'posFontSize',
+  'posShowPriceLabels',
+  'posStatsVisibility',
+  'posCompactStats',
+  'posAlwaysShowStats',
 ];
 
 export function getDefaultToolStyle(type: DrawableType): ToolStylePreset {
@@ -138,6 +153,9 @@ export function cloneToolStyle(style: ToolStylePreset): ToolStylePreset {
     ...style,
     fibLevels: style.fibLevels ? style.fibLevels.map((l) => ({ ...l })) : undefined,
     positionCalc: style.positionCalc ? { ...style.positionCalc } : undefined,
+    posStatsVisibility: style.posStatsVisibility
+      ? { ...style.posStatsVisibility }
+      : undefined,
   };
 }
 
@@ -163,6 +181,10 @@ export function extractStylePatch(
         out.fibLevels = patch.fibLevels?.map((l) => ({ ...l }));
       } else if (key === 'positionCalc') {
         out.positionCalc = patch.positionCalc ? { ...patch.positionCalc } : undefined;
+      } else if (key === 'posStatsVisibility') {
+        out.posStatsVisibility = patch.posStatsVisibility
+          ? { ...patch.posStatsVisibility }
+          : undefined;
       } else {
         (out as Record<string, unknown>)[key] = patch[key];
       }
@@ -197,6 +219,18 @@ export function extractToolStyleFromItem(item: DrawingItem): ToolStylePreset {
     fontSize: item.fontSize,
     showBackground: item.showBackground,
     positionCalc: item.positionCalc,
+    posLineColor: item.posLineColor,
+    posLineOpacity: item.posLineOpacity,
+    posStopColor: item.posStopColor,
+    posStopOpacity: item.posStopOpacity,
+    posTargetColor: item.posTargetColor,
+    posTargetOpacity: item.posTargetOpacity,
+    posTextColor: item.posTextColor,
+    posFontSize: item.posFontSize,
+    posShowPriceLabels: item.posShowPriceLabels,
+    posStatsVisibility: item.posStatsVisibility,
+    posCompactStats: item.posCompactStats,
+    posAlwaysShowStats: item.posAlwaysShowStats,
   });
 }
 
@@ -249,7 +283,7 @@ export function computePositionMetrics(
   const riskPips = riskDist * spec.pipScale;
   const rrRatio = riskDist > 0 ? rewardDist / riskDist : null;
 
-  const calc = item.positionCalc ?? DEFAULT_POSITION_CALC;
+  const calc = { ...DEFAULT_POSITION_CALC, ...(item.positionCalc ?? {}) };
   const riskDollars =
     calc.riskMode === 'amount'
       ? Math.max(0, calc.riskAmount)
@@ -260,9 +294,16 @@ export function computePositionMetrics(
     pipValuePerStandardLot = 1000 / entry;
   }
 
+  const unitsPerStandardLot = spec.id === 'XAU_USD' ? 100 : 100000;
   let lotSize: number | null = null;
   if (riskPips > 0 && pipValuePerStandardLot > 0 && riskDollars > 0) {
     lotSize = riskDollars / (riskPips * pipValuePerStandardLot);
+    const lev = calc.leverage ?? 10000;
+    if (lev > 0 && calc.accountBalance > 0 && entry > 0) {
+      const unitNotional = spec.id === 'USD_JPY' ? 1 : entry;
+      const maxUnits = (calc.accountBalance * lev) / unitNotional;
+      lotSize = Math.min(lotSize, maxUnits / unitsPerStandardLot);
+    }
   }
 
   const rewardDollars = rrRatio !== null ? riskDollars * rrRatio : null;
@@ -274,6 +315,176 @@ export function computePositionMetrics(
     riskDollars,
     rewardDollars,
     lotSize,
+  };
+}
+
+export interface PositionSimulationResult {
+  triggered: boolean;
+  outcome: 'none' | 'open' | 'tp' | 'sl';
+  entryHitTime: number | null;
+  exitTime: number | null;
+  exitPrice: number | null;
+  pnlPriceDiff: number;
+  qty: number | null;
+  qtyFormatted: string;
+  stopAmount: number;
+  targetAmount: number;
+  riskDist: number;
+  rewardDist: number;
+  riskPct: number;
+  rewardPct: number;
+  metrics: PositionMetrics;
+}
+
+export function simulatePositionTrade(
+  item: DrawingItem,
+  points: DrawingPoint[],
+  candles: CandleBar[],
+  tfSeconds: number,
+  spec: InstrumentSpec
+): PositionSimulationResult | null {
+  if ((item.type !== 'long' && item.type !== 'short') || points.length < 3) {
+    return null;
+  }
+
+  const evalItem = points === item.points ? item : { ...item, points };
+  const metrics = computePositionMetrics(evalItem, spec);
+  if (!metrics) return null;
+
+  const entryPrice = points[0].price;
+  const tpPrice = points[1].price;
+  const slPrice = points[2].price;
+  const isLong = item.type === 'long';
+
+  const rewardDist = Math.abs(tpPrice - entryPrice);
+  const riskDist = Math.abs(entryPrice - slPrice);
+  const riskPct = entryPrice > 0 ? (riskDist / entryPrice) * 100 : 0;
+  const rewardPct = entryPrice > 0 ? (rewardDist / entryPrice) * 100 : 0;
+
+  const calc = { ...DEFAULT_POSITION_CALC, ...(item.positionCalc ?? {}) };
+  const stopAmount = Math.max(0, calc.accountBalance - metrics.riskDollars);
+  const targetAmount = calc.accountBalance + (metrics.rewardDollars ?? 0);
+  const unitsPerStandardLot = spec.id === 'XAU_USD' ? 100 : 100000;
+  const lotMultiplier = Math.max(0.0001, calc.lotSize ?? 1);
+  const qty =
+    metrics.lotSize !== null
+      ? (metrics.lotSize * unitsPerStandardLot) / lotMultiplier
+      : null;
+
+  const prec = calc.qtyPrecision ?? 'Default';
+  let qtyFormatted = '—';
+  if (qty !== null && Number.isFinite(qty)) {
+    if (prec === 'Default') {
+      qtyFormatted =
+        lotMultiplier <= 1
+          ? String(Math.round(qty))
+          : parseFloat(qty.toFixed(2)).toString();
+    } else {
+      qtyFormatted = qty.toFixed(Number(prec));
+    }
+  }
+
+  const latestClose = candles.length > 0 ? candles[candles.length - 1].close : entryPrice;
+  let pnlPriceDiff = isLong ? latestClose - entryPrice : entryPrice - latestClose;
+  let triggered = false;
+  let outcome: 'none' | 'open' | 'tp' | 'sl' = 'none';
+  let entryHitTime: number | null = null;
+  let exitTime: number | null = null;
+  let exitPrice: number | null = null;
+
+  if (candles.length > 0) {
+    const startTime = Math.min(points[0].time, points[1].time);
+    const endTime = Math.max(points[0].time, points[1].time);
+    const startLog = timeToLogical(candles, startTime, tfSeconds);
+    const endLog = timeToLogical(candles, endTime, tfSeconds);
+
+    if (
+      startLog !== null &&
+      endLog !== null &&
+      endLog >= -0.49 &&
+      startLog <= candles.length - 0.51
+    ) {
+      const sIdx = Math.max(0, Math.ceil(startLog - 0.49));
+      const eIdx = Math.min(candles.length - 1, Math.floor(endLog + 0.49));
+
+      let entryHitIdx = -1;
+      for (let k = sIdx; k <= eIdx; k++) {
+        const c = candles[k];
+        const prevClose = k > sIdx ? candles[k - 1].close : null;
+        const touched =
+          (c.low <= entryPrice && entryPrice <= c.high) ||
+          (prevClose !== null &&
+            ((prevClose < entryPrice && c.open >= entryPrice) ||
+              (prevClose > entryPrice && c.open <= entryPrice)));
+        if (touched) {
+          entryHitIdx = k;
+          break;
+        }
+      }
+
+      if (entryHitIdx >= 0) {
+        triggered = true;
+        entryHitTime = candles[entryHitIdx].time;
+        outcome = 'open';
+        let exitIdx = eIdx;
+        let resolvedExitPrice = candles[eIdx].close;
+
+        for (let m = entryHitIdx + 1; m <= eIdx; m++) {
+          const bar = candles[m];
+          if (isLong) {
+            if (bar.low <= slPrice) {
+              outcome = 'sl';
+              exitIdx = m;
+              resolvedExitPrice = slPrice;
+              break;
+            }
+            if (bar.high >= tpPrice) {
+              outcome = 'tp';
+              exitIdx = m;
+              resolvedExitPrice = tpPrice;
+              break;
+            }
+          } else {
+            if (bar.high >= slPrice) {
+              outcome = 'sl';
+              exitIdx = m;
+              resolvedExitPrice = slPrice;
+              break;
+            }
+            if (bar.low <= tpPrice) {
+              outcome = 'tp';
+              exitIdx = m;
+              resolvedExitPrice = tpPrice;
+              break;
+            }
+          }
+        }
+
+        exitTime = candles[exitIdx].time;
+        exitPrice = resolvedExitPrice;
+        pnlPriceDiff = isLong
+          ? resolvedExitPrice - entryPrice
+          : entryPrice - resolvedExitPrice;
+      }
+    }
+  }
+
+  return {
+    triggered,
+    outcome,
+    entryHitTime,
+    exitTime,
+    exitPrice,
+    pnlPriceDiff,
+    qty,
+    qtyFormatted,
+    stopAmount,
+    targetAmount,
+    riskDist,
+    rewardDist,
+    riskPct,
+    rewardPct,
+    metrics,
   };
 }
 

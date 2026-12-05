@@ -490,20 +490,55 @@ export function DrawingCanvas({
 
     if (activeTool === 'long' || activeTool === 'short') {
       const entry = coords.point;
-      const defaultWidth = tfSeconds * 20;
-      const priceOffset = Math.max(spec.minMove * 100, entry.price * 0.0025);
+      const plotW = containerRef.current
+        ? Math.max(320, containerRef.current.clientWidth - PRICE_AXIS_WIDTH)
+        : 900;
+      const plotH = containerRef.current
+        ? Math.max(260, containerRef.current.clientHeight - TIME_AXIS_HEIGHT)
+        : 520;
+      const defaultWidthPx = Math.max(220, Math.min(340, Math.round(plotW * 0.24)));
+      const slPx = Math.max(68, Math.min(120, Math.round(plotH * 0.14)));
+      const tpPx = Math.max(136, Math.min(240, Math.round(plotH * 0.28)));
+
+      const rightTimeFromPx = chartApi?.coordinateToTime(coords.x + defaultWidthPx);
+      const rightTime =
+        rightTimeFromPx !== null && rightTimeFromPx !== undefined && rightTimeFromPx > entry.time
+          ? rightTimeFromPx
+          : entry.time + tfSeconds * 36;
+
+      const fallbackOffset = Math.max(spec.minMove * 100, entry.price * 0.0025);
+      const rawTpPrice = chartApi?.coordinateToPrice(
+        activeTool === 'long' ? coords.y - tpPx : coords.y + tpPx
+      );
+      const rawSlPrice = chartApi?.coordinateToPrice(
+        activeTool === 'long' ? coords.y + slPx : coords.y - slPx
+      );
+
       const targetPrice =
-        activeTool === 'long' ? entry.price + priceOffset * 2 : entry.price - priceOffset * 2;
+        rawTpPrice !== null && rawTpPrice !== undefined
+          ? activeTool === 'long'
+            ? Math.max(entry.price + spec.minMove * 5, rawTpPrice)
+            : Math.min(entry.price - spec.minMove * 5, rawTpPrice)
+          : activeTool === 'long'
+            ? entry.price + fallbackOffset * 2
+            : entry.price - fallbackOffset * 2;
+
       const stopPrice =
-        activeTool === 'long' ? entry.price - priceOffset : entry.price + priceOffset;
+        rawSlPrice !== null && rawSlPrice !== undefined
+          ? activeTool === 'long'
+            ? Math.min(entry.price - spec.minMove * 5, rawSlPrice)
+            : Math.max(entry.price + spec.minMove * 5, rawSlPrice)
+          : activeTool === 'long'
+            ? entry.price - fallbackOffset
+            : entry.price + fallbackOffset;
 
       onAddDrawing({
         id: `drawing_${Date.now()}`,
         type: activeTool,
         points: [
           entry,
-          { time: entry.time + defaultWidth, price: targetPrice },
-          { time: entry.time + defaultWidth, price: stopPrice },
+          { time: rightTime, price: targetPrice },
+          { time: rightTime, price: stopPrice },
         ],
         ...cloneToolStyle(resolvedStyle),
       });

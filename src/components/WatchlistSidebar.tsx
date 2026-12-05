@@ -108,7 +108,7 @@ export function WatchlistSidebar({
 
       <aside
         aria-label="Watchlist and pair details"
-        className="fixed right-0 top-12 bottom-0 z-40 w-80 lg:static lg:z-auto lg:w-80 shrink-0 flex flex-col bg-white dark:bg-[#111620] border-l border-slate-200 dark:border-[#1E2634] overflow-hidden"
+        className="fixed right-0 top-11 bottom-0 z-40 w-80 lg:static lg:z-auto lg:w-80 shrink-0 flex flex-col bg-white dark:bg-[#111620] border-l border-slate-200 dark:border-[#1E2634] overflow-hidden"
       >
         {/* Watchlist Header & Search */}
         <div className="p-3 border-b border-slate-200 dark:border-[#1E2634] space-y-2.5">

@@ -12,7 +12,6 @@ import {
   PenTool,
   Redo2,
   Ruler,
-  SlidersHorizontal,
   Spline,
   Square,
   Star,
@@ -158,6 +157,69 @@ function CrosslineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string 
   );
 }
 
+function FibRetracementSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <line x1="3.5" y1="5" x2="6.1" y2="5" />
+      <circle cx="8" cy="5" r="1.9" />
+      <line x1="9.9" y1="5" x2="20.5" y2="5" />
+      <line x1="3.5" y1="9.6" x2="20.5" y2="9.6" />
+      <line x1="3.5" y1="14.4" x2="20.5" y2="14.4" />
+      <line x1="3.5" y1="19" x2="14.1" y2="19" />
+      <circle cx="16" cy="19" r="1.9" />
+      <line x1="17.9" y1="19" x2="20.5" y2="19" />
+    </svg>
+  );
+}
+
+function LongPositionSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <rect x="4" y="4" width="16" height="10.5" fill="currentColor" fillOpacity="0.2" stroke="none" />
+      <rect x="4" y="14.5" width="16" height="5.5" fill="currentColor" fillOpacity="0.08" stroke="none" />
+      <line x1="4" y1="4" x2="20" y2="4" />
+      <line x1="4" y1="20" x2="20" y2="20" />
+      <line x1="5.8" y1="14.5" x2="18.2" y2="14.5" />
+      <circle cx="4" cy="14.5" r="1.8" />
+      <circle cx="20" cy="14.5" r="1.8" />
+      <line x1="7.5" y1="12" x2="16.5" y2="6.5" />
+      <polyline points="13.5 6.2 16.5 6.5 15.8 9.4" />
+    </svg>
+  );
+}
+
+function ShortPositionSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <rect x="4" y="4" width="16" height="5.5" fill="currentColor" fillOpacity="0.08" stroke="none" />
+      <rect x="4" y="9.5" width="16" height="10.5" fill="currentColor" fillOpacity="0.2" stroke="none" />
+      <line x1="4" y1="4" x2="20" y2="4" />
+      <line x1="4" y1="20" x2="20" y2="20" />
+      <line x1="5.8" y1="9.5" x2="18.2" y2="9.5" />
+      <circle cx="4" cy="9.5" r="1.8" />
+      <circle cx="20" cy="9.5" r="1.8" />
+      <line x1="7.5" y1="12" x2="16.5" y2="17.5" />
+      <polyline points="15.8 14.6 16.5 17.5 13.5 17.8" />
+    </svg>
+  );
+}
+
 const LINE_TOOLS: ToolOption[] = [
   { id: 'trendline', label: 'Trendline', shortcut: 'Alt + T', icon: TrendlineSvg },
   { id: 'ray', label: 'Ray', icon: RaySvg },
@@ -182,9 +244,9 @@ const ANNOTATION_TOOLS: ToolOption[] = [
   { id: 'callout', label: 'Callout', icon: MessageSquare },
 ];
 
-const POSITION_TOOLS: { id: DrawingToolType; label: string }[] = [
-  { id: 'long', label: 'Long Position' },
-  { id: 'short', label: 'Short Position' },
+const POSITION_TOOLS: ToolOption[] = [
+  { id: 'long', label: 'Long Position', icon: LongPositionSvg },
+  { id: 'short', label: 'Short Position', icon: ShortPositionSvg },
 ];
 
 export function DrawingToolbar({
@@ -273,7 +335,7 @@ export function DrawingToolbar({
   const isPosActive = activeTool === 'long' || activeTool === 'short';
 
   const btnBase =
-    'relative w-8 h-8 rounded flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]';
+    'relative w-9 h-9 rounded flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF]';
   const btnInactive =
     'text-slate-500 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-[#E6ECF5] hover:bg-slate-100 dark:hover:bg-[#1A2232]';
   const btnActive =
@@ -288,6 +350,10 @@ export function DrawingToolbar({
   const activeAnnotOption =
     ANNOTATION_TOOLS.find((t) => t.id === lastAnnotationTool) ?? ANNOTATION_TOOLS[0];
   const ActiveAnnotIcon = activeAnnotOption.icon;
+
+  const activePosOption =
+    POSITION_TOOLS.find((t) => t.id === lastPosTool) ?? POSITION_TOOLS[0];
+  const ActivePosIcon = activePosOption.icon;
 
   const renderGroupDropdown = (
     items: ToolOption[],
@@ -381,7 +447,7 @@ export function DrawingToolbar({
             aria-label="Crosshair"
             className={`${btnBase} ${activeTool === 'cursor' ? btnActive : btnInactive}`}
           >
-            <Crosshair className="w-[18px] h-[18px]" strokeWidth={1.6} />
+            <Crosshair className="w-[25px] h-[25px]" strokeWidth={1.6} />
           </button>
 
           {/* 2. Lines Group (Default: Trendline) */}
@@ -400,7 +466,7 @@ export function DrawingToolbar({
               aria-label="Line drawing tools"
               className={`${btnBase} ${isLineActive ? btnActive : btnInactive}`}
             >
-              <ActiveLineIcon className="w-[18px] h-[18px]" />
+              <ActiveLineIcon className="w-[25px] h-[25px]" />
               <span
                 role="button"
                 tabIndex={-1}
@@ -432,7 +498,7 @@ export function DrawingToolbar({
               aria-label="Fib Retracement"
               className={`${btnBase} ${activeTool === 'fib' ? btnActive : btnInactive}`}
             >
-              <SlidersHorizontal className="w-[18px] h-[18px]" strokeWidth={1.6} />
+              <FibRetracementSvg className="w-[25px] h-[25px]" />
               <span
                 role="button"
                 tabIndex={-1}
@@ -464,7 +530,7 @@ export function DrawingToolbar({
               aria-label="Shape and path tools"
               className={`${btnBase} ${isShapeActive ? btnActive : btnInactive}`}
             >
-              <ActiveShapeIcon className="w-[17px] h-[17px]" />
+              <ActiveShapeIcon className="w-[25px] h-[25px]" />
               <span
                 role="button"
                 tabIndex={-1}
@@ -496,22 +562,7 @@ export function DrawingToolbar({
               aria-label="Long or Short position tool"
               className={`${btnBase} ${isPosActive ? btnActive : btnInactive}`}
             >
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <line x1="4" y1="6" x2="20" y2="6" />
-                <line x1="4" y1="12" x2="20" y2="12" />
-                <line x1="4" y1="18" x2="20" y2="18" />
-                <circle cx="8" cy="6" r="1.5" fill="currentColor" />
-                <circle cx="16" cy="18" r="1.5" fill="currentColor" />
-              </svg>
+              <ActivePosIcon className="w-[25px] h-[25px]" />
               <span
                 role="button"
                 tabIndex={-1}
@@ -543,7 +594,7 @@ export function DrawingToolbar({
               aria-label="Annotation tools"
               className={`${btnBase} ${isAnnotationActive ? btnActive : btnInactive}`}
             >
-              <ActiveAnnotIcon className="w-[17px] h-[17px]" />
+              <ActiveAnnotIcon className="w-[25px] h-[25px]" />
               <span
                 role="button"
                 tabIndex={-1}
@@ -568,7 +619,7 @@ export function DrawingToolbar({
           aria-pressed={favoritesBarVisible}
           className={`${btnBase} ${favoritesBarVisible ? btnActive : btnInactive}`}
         >
-          <Heart className="w-[17px] h-[17px]" strokeWidth={1.6} />
+          <Heart className="w-[25px] h-[25px]" strokeWidth={1.6} />
         </button>
 
         <div className="w-5 h-px bg-slate-200 dark:bg-[#1E2634] my-1" />
@@ -584,7 +635,7 @@ export function DrawingToolbar({
           aria-label="Measure"
           className={`${btnBase} ${activeTool === 'measure' ? btnActive : btnInactive}`}
         >
-          <Ruler className="w-[18px] h-[18px]" strokeWidth={1.6} />
+          <Ruler className="w-[25px] h-[25px]" strokeWidth={1.6} />
         </button>
 
         {/* 9. Reset Zoom */}
@@ -595,7 +646,7 @@ export function DrawingToolbar({
           aria-label="Reset zoom"
           className={`${btnBase} ${btnInactive}`}
         >
-          <ZoomIn className="w-[18px] h-[18px]" strokeWidth={1.6} />
+          <ZoomIn className="w-[25px] h-[25px]" strokeWidth={1.6} />
         </button>
 
         <div className="w-5 h-px bg-slate-200 dark:bg-[#1E2634] my-1" />
@@ -610,14 +661,15 @@ export function DrawingToolbar({
           className={`${btnBase} ${magnetEnabled ? btnActive : btnInactive}`}
         >
           <svg
-            width="17"
-            height="17"
+            width="25"
+            height="25"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.7"
             strokeLinecap="round"
             strokeLinejoin="round"
+            className="w-[25px] h-[25px]"
           >
             <path d="M6 15v-5a6 6 0 0 1 12 0v5" />
             <path d="M6 15h3v4H6z" />
@@ -634,7 +686,7 @@ export function DrawingToolbar({
           aria-pressed={stayInDrawingMode}
           className={`${btnBase} ${stayInDrawingMode ? btnActive : btnInactive}`}
         >
-          <PenTool className="w-[17px] h-[17px]" strokeWidth={1.6} />
+          <PenTool className="w-[25px] h-[25px]" strokeWidth={1.6} />
         </button>
 
         {/* 12. Lock All Drawings */}
@@ -647,9 +699,9 @@ export function DrawingToolbar({
           className={`${btnBase} ${drawingsLocked ? btnActive : btnInactive}`}
         >
           {drawingsLocked ? (
-            <Lock className="w-[17px] h-[17px]" strokeWidth={1.6} />
+            <Lock className="w-[25px] h-[25px]" strokeWidth={1.6} />
           ) : (
-            <Unlock className="w-[17px] h-[17px]" strokeWidth={1.6} />
+            <Unlock className="w-[25px] h-[25px]" strokeWidth={1.6} />
           )}
         </button>
 
@@ -663,9 +715,9 @@ export function DrawingToolbar({
           className={`${btnBase} ${drawingsHidden ? btnActive : btnInactive}`}
         >
           {drawingsHidden ? (
-            <EyeOff className="w-[17px] h-[17px]" strokeWidth={1.6} />
+            <EyeOff className="w-[25px] h-[25px]" strokeWidth={1.6} />
           ) : (
-            <Eye className="w-[17px] h-[17px]" strokeWidth={1.6} />
+            <Eye className="w-[25px] h-[25px]" strokeWidth={1.6} />
           )}
         </button>
 
@@ -682,7 +734,7 @@ export function DrawingToolbar({
             canUndo ? btnInactive : 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
           }`}
         >
-          <Undo2 className="w-[16px] h-[16px]" strokeWidth={1.6} />
+          <Undo2 className="w-[25px] h-[25px]" strokeWidth={1.6} />
         </button>
 
         <button
@@ -695,7 +747,7 @@ export function DrawingToolbar({
             canRedo ? btnInactive : 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
           }`}
         >
-          <Redo2 className="w-[16px] h-[16px]" strokeWidth={1.6} />
+          <Redo2 className="w-[25px] h-[25px]" strokeWidth={1.6} />
         </button>
       </div>
 
@@ -737,7 +789,7 @@ export function DrawingToolbar({
       {openMenu === 'lines' && renderGroupDropdown(LINE_TOOLS, 'w-[260px]', 'LINES')}
       {openMenu === 'fib' &&
         renderGroupDropdown(
-          [{ id: 'fib', label: 'Fib Retracement', icon: SlidersHorizontal }],
+          [{ id: 'fib', label: 'Fib Retracement', icon: FibRetracementSvg }],
           'w-52',
           'FIBONACCI'
         )}
@@ -752,6 +804,7 @@ export function DrawingToolbar({
             PREDICTION & RISK
           </div>
           {POSITION_TOOLS.map((t) => {
+            const Icon = t.icon;
             const active = activeTool === t.id;
             const isFav = favoriteTools.includes(t.id);
             return (
@@ -771,9 +824,7 @@ export function DrawingToolbar({
                   }}
                   className="flex-1 flex items-center gap-3 text-left cursor-pointer"
                 >
-                  <span className="font-mono font-bold text-[12px] w-[18px] text-center">
-                    {t.id === 'long' ? 'L' : 'S'}
-                  </span>
+                  <Icon className="w-[18px] h-[18px] shrink-0 text-slate-500 dark:text-[#B2B5BE]" />
                   <span>{t.label}</span>
                 </button>
                 <button

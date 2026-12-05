@@ -235,6 +235,50 @@ function applyHandlePointDrag(
         return origPoints;
     }
   }
+  if ((type === 'long' || type === 'short') && origPoints.length >= 3) {
+    const p0 = origPoints[0];
+    const p1 = origPoints[1];
+    const p2 = origPoints[2];
+    const isLong = type === 'long';
+    switch (pointIndex) {
+      case 0: {
+        const clampedTime = Math.min(pt.time, p1.time);
+        const nextTpPrice = isLong
+          ? Math.max(pt.price, p1.price)
+          : Math.min(pt.price, p1.price);
+        const nextSlPrice = isLong
+          ? Math.min(pt.price, p2.price)
+          : Math.max(pt.price, p2.price);
+        return [
+          { time: clampedTime, price: pt.price },
+          { time: p1.time, price: nextTpPrice },
+          { time: p2.time, price: nextSlPrice },
+        ];
+      }
+      case 1: {
+        const tpPrice = isLong
+          ? Math.max(p0.price, pt.price)
+          : Math.min(p0.price, pt.price);
+        return [p0, { time: p1.time, price: tpPrice }, p2];
+      }
+      case 2: {
+        const slPrice = isLong
+          ? Math.min(p0.price, pt.price)
+          : Math.max(p0.price, pt.price);
+        return [p0, p1, { time: p2.time, price: slPrice }];
+      }
+      case 3: {
+        const rightTime = Math.max(p0.time, pt.time);
+        return [
+          p0,
+          { time: rightTime, price: p1.price },
+          { time: rightTime, price: p2.price },
+        ];
+      }
+      default:
+        return origPoints;
+    }
+  }
   return origPoints.map((p, idx) => (idx === pointIndex ? pt : p));
 }
 
@@ -1655,7 +1699,7 @@ export function CustomChartCanvas({
             }
             propsRef.current.onAnchorDragChange?.(true);
             chart.applyOptions({ handleScroll: false });
-            setCursor('default');
+            setCursor(anchorHit.cursor);
             return;
           }
         }

@@ -64,6 +64,10 @@ export default function App() {
   );
   const [drawingToolActive, setDrawingToolActive] = useState<boolean>(false);
   const [anchorDragging, setAnchorDragging] = useState<boolean>(false);
+  const [drawingHistory, setDrawingHistory] = useState<{ canUndo: boolean; canRedo: boolean }>({
+    canUndo: false,
+    canRedo: false,
+  });
   const [ctrlHeld, setCtrlHeld] = useState<boolean>(false);
 
   const [status, setStatus] = useState<OandaStatusResponse | null>(null);
@@ -447,6 +451,10 @@ export default function App() {
         onToggleBidAsk={toggleBidAsk}
         magnetEnabled={effectiveMagnetEnabled}
         onToggleMagnet={toggleMagnet}
+        canUndo={drawingHistory.canUndo}
+        canRedo={drawingHistory.canRedo}
+        onUndo={() => chartRef.current?.undo()}
+        onRedo={() => chartRef.current?.redo()}
         onResetZoom={() => chartRef.current?.resetZoom()}
         onManualRefresh={handleManualRefresh}
         isRefreshing={isRefreshing}
@@ -475,6 +483,7 @@ export default function App() {
           onToggleMagnet={toggleMagnet}
           onDrawingToolActiveChange={setDrawingToolActive}
           onAnchorDragChange={setAnchorDragging}
+          onHistoryChange={setDrawingHistory}
           loading={loadingCandles}
           loadingHistory={loadingHistory}
           error={error}

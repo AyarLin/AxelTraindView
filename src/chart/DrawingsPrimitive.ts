@@ -319,6 +319,93 @@ class CountdownAxisView implements IPrimitivePaneView {
   }
 }
 
+class PositionPriceLabelsRenderer implements IPrimitivePaneRenderer {
+  private readonly getSeries: () => ISeriesApi<SeriesType, Time> | null;
+  private readonly getState: () => DrawingsPrimitiveState;
+
+  constructor(
+    getSeries: () => ISeriesApi<SeriesType, Time> | null,
+    getState: () => DrawingsPrimitiveState
+  ) {
+    this.getSeries = getSeries;
+    this.getState = getState;
+  }
+
+  draw(target: CanvasRenderingTarget2D): void {
+    const series = this.getSeries();
+    const state = this.getState();
+    if (!series || state.drawingsHidden || !state.activeToolIsCursor) return;
+
+    const activeIds = new Set<string>(state.selectedIds);
+    if (state.selectedId) activeIds.add(state.selectedId);
+    if (state.hoveredId) activeIds.add(state.hoveredId);
+    if (activeIds.size === 0) return;
+
+    const activePositions = state.drawings.filter(
+      (d) =>
+        (d.type === 'long' || d.type === 'short') &&
+        !d.hidden &&
+        d.posShowPriceLabels !== false &&
+        activeIds.has(d.id)
+    );
+    if (activePositions.length === 0) return;
+
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      const axisWidth = mediaSize.width;
+      const axisHeight = mediaSize.height;
+      const boxH = 18;
+
+      ctx.save();
+      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+
+      for (const item of activePositions) {
+        const pts =
+          state.overridePointsMap?.[item.id] ??
+          (state.overridePoints && state.overridePoints.id === item.id
+            ? state.overridePoints.points
+            : item.points);
+        if (pts.length < 3) continue;
+
+        const tags = [
+          { price: pts[2].price, bg: item.posStopColor ?? '#DF2938', fg: '#FFFFFF' },
+          { price: pts[0].price, bg: '#475569', fg: '#FFFFFF' },
+          { price: pts[1].price, bg: item.posTargetColor ?? '#089981', fg: '#FFFFFF' },
+        ];
+
+        for (const tag of tags) {
+          const yCoord = series.priceToCoordinate(tag.price);
+          if (yCoord === null || yCoord < -boxH || yCoord > axisHeight + boxH) continue;
+          const yTop = clamp(Math.round(yCoord - boxH * 0.5), 1, axisHeight - boxH - 1);
+          ctx.fillStyle = tag.bg;
+          ctx.fillRect(1, yTop, Math.max(0, axisWidth - 2), boxH);
+          ctx.fillStyle = tag.fg;
+          ctx.fillText(tag.price.toFixed(state.spec.decimals), 6, yTop + boxH * 0.5 + 0.5);
+        }
+      }
+
+      ctx.restore();
+    });
+  }
+}
+
+class PositionPriceLabelsView implements IPrimitivePaneView {
+  private readonly rendererInstance: PositionPriceLabelsRenderer;
+
+  constructor(rendererInstance: PositionPriceLabelsRenderer) {
+    this.rendererInstance = rendererInstance;
+  }
+
+  zOrder(): PrimitivePaneViewZOrder {
+    return 'top';
+  }
+
+  renderer(): IPrimitivePaneRenderer {
+    return this.rendererInstance;
+  }
+}
+
 const CLEAN_BAR_STEPS = [
   1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30, 40, 48, 60, 80, 96, 120, 160, 200, 240, 320,
   400, 500, 1000,
@@ -537,6 +624,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   private readonly mainView: MainPaneView;
   private readonly countdownView: CountdownAxisView;
+  private readonly positionPriceLabelsView: PositionPriceLabelsView;
   private readonly timeAxisViewsList: readonly IPrimitivePaneView[];
 
   constructor(initialState: DrawingsPrimitiveState) {
@@ -550,6 +638,12 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     );
     this.countdownView = new CountdownAxisView(
       new CountdownAxisRenderer(
+        () => this.series,
+        () => this.state
+      )
+    );
+    this.positionPriceLabelsView = new PositionPriceLabelsView(
+      new PositionPriceLabelsRenderer(
         () => this.series,
         () => this.state
       )
@@ -602,8 +696,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   }
 
   priceAxisPaneViews(): readonly IPrimitivePaneView[] {
-    if (!this.state.showCountdown) return [];
-    return [this.countdownView];
+    const views: IPrimitivePaneView[] = [this.positionPriceLabelsView];
+    if (this.state.showCountdown) views.push(this.countdownView);
+    return views;
   }
 
   timeAxisPaneViews(): readonly IPrimitivePaneView[] {

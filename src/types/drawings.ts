@@ -57,18 +57,61 @@ export const DEFAULT_FIB_LEVELS: FibLevelConfig[] = [
   { level: -0.27, enabled: false },
 ];
 
+export type PositionCurrency = 'Default' | 'USD' | 'EUR' | 'GBP' | 'JPY';
+export type QtyPrecisionOption = 'Default' | '0' | '1' | '2' | '3' | '4';
+
 export interface PositionCalcConfig {
   accountBalance: number;
+  accountCurrency?: PositionCurrency;
+  lotSize?: number;
   riskMode: 'percent' | 'amount';
   riskPercent: number;
   riskAmount: number;
+  leverage?: number;
+  qtyPrecision?: QtyPrecisionOption;
 }
 
 export const DEFAULT_POSITION_CALC: PositionCalcConfig = {
-  accountBalance: 10000,
+  accountBalance: 5000,
+  accountCurrency: 'Default',
+  lotSize: 1,
   riskMode: 'percent',
   riskPercent: 1,
-  riskAmount: 100,
+  riskAmount: 50,
+  leverage: 10000,
+  qtyPrecision: 'Default',
+};
+
+export interface PositionStatsVisibility {
+  tpPriceOffset: boolean;
+  tpPercentOffset: boolean;
+  tpTickOffset: boolean;
+  tpAmount: boolean;
+  tpPl: boolean;
+  openClosedPl: boolean;
+  qty: boolean;
+  riskRewardRatio: boolean;
+  slPriceOffset: boolean;
+  slPercentOffset: boolean;
+  slTickOffset: boolean;
+  slAmount: boolean;
+  slPl: boolean;
+}
+
+export const DEFAULT_POSITION_STATS: PositionStatsVisibility = {
+  tpPriceOffset: true,
+  tpPercentOffset: true,
+  tpTickOffset: true,
+  tpAmount: true,
+  tpPl: false,
+  openClosedPl: true,
+  qty: true,
+  riskRewardRatio: true,
+  slPriceOffset: true,
+  slPercentOffset: true,
+  slTickOffset: true,
+  slAmount: true,
+  slPl: false,
 };
 
 export interface DrawingItem {
@@ -114,8 +157,20 @@ export interface DrawingItem {
   fontSize?: number;
   showBackground?: boolean;
 
-  // Long/Short Position risk calculator
+  // Long/Short Position risk calculator & TradingView display options
   positionCalc?: PositionCalcConfig;
+  posLineColor?: string;
+  posLineOpacity?: number;
+  posStopColor?: string;
+  posStopOpacity?: number;
+  posTargetColor?: string;
+  posTargetOpacity?: number;
+  posTextColor?: string;
+  posFontSize?: number;
+  posShowPriceLabels?: boolean;
+  posStatsVisibility?: PositionStatsVisibility;
+  posCompactStats?: boolean;
+  posAlwaysShowStats?: boolean;
 }
 
 export const DRAWING_TOOL_LABELS: Record<DrawableType, string> = {
@@ -208,6 +263,18 @@ export interface ToolStylePreset {
   fontSize?: number;
   showBackground?: boolean;
   positionCalc?: PositionCalcConfig;
+  posLineColor?: string;
+  posLineOpacity?: number;
+  posStopColor?: string;
+  posStopOpacity?: number;
+  posTargetColor?: string;
+  posTargetOpacity?: number;
+  posTextColor?: string;
+  posFontSize?: number;
+  posShowPriceLabels?: boolean;
+  posStatsVisibility?: PositionStatsVisibility;
+  posCompactStats?: boolean;
+  posAlwaysShowStats?: boolean;
 }
 
 export type ToolStylePresetsMap = Partial<Record<DrawableType, ToolStylePreset>>;
