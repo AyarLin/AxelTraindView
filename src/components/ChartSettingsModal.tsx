@@ -11,6 +11,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_CHART_SETTINGS,
+  resolveChartBackground,
+  type ChartBackgroundMode,
   type ChartSettings,
   type ChartTimezone,
   type ChartType,
@@ -22,6 +24,7 @@ type SettingsTab = 'symbol' | 'status' | 'scales' | 'canvas' | 'trading';
 
 interface ChartSettingsModalProps {
   open: boolean;
+  theme?: 'dark' | 'light';
   settings: ChartSettings;
   onChange: (next: ChartSettings) => void;
   onClose: () => void;
@@ -173,6 +176,7 @@ function MarginControlRow({
 
 export function ChartSettingsModal({
   open,
+  theme = 'dark',
   settings,
   onChange,
   onClose,
@@ -217,6 +221,12 @@ export function ChartSettingsModal({
   const update = <K extends keyof ChartSettings>(key: K, value: ChartSettings[K]) => {
     onChange({ ...settings, [key]: value });
   };
+
+  const updateMany = (patch: Partial<ChartSettings>) => {
+    onChange({ ...settings, ...patch });
+  };
+
+  const resolvedBg = resolveChartBackground(settings, theme);
 
   return (
     <div
@@ -525,7 +535,135 @@ export function ChartSettingsModal({
 
             {activeTab === 'canvas' && (
               <section className="space-y-4">
-                <div className="flex items-center justify-between gap-4">
+                {/* Background */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] font-medium text-slate-800 dark:text-[#E6ECF5]">
+                        Background
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-[#8693A6]">
+                        Choose theme auto, solid color, or vertical gradient
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 p-0.5 rounded-md bg-slate-100 dark:bg-[#0B0E14] border border-slate-200 dark:border-[#242C3D]">
+                      {(
+                        [
+                          { id: 'auto', label: 'Auto' },
+                          { id: 'solid', label: 'Solid' },
+                          { id: 'gradient', label: 'Gradient' },
+                        ] as { id: ChartBackgroundMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            if (opt.id === 'auto') {
+                              update('backgroundMode', 'auto');
+                            } else if (opt.id === 'solid') {
+                              updateMany({
+                                backgroundMode: 'solid',
+                                backgroundColor:
+                                  settings.backgroundMode === 'auto'
+                                    ? resolvedBg.primaryColor
+                                    : settings.backgroundColor,
+                              });
+                            } else {
+                              updateMany({
+                                backgroundMode: 'gradient',
+                                backgroundColor:
+                                  settings.backgroundMode === 'auto'
+                                    ? theme === 'dark'
+                                      ? '#0B0E14'
+                                      : '#FFFFFF'
+                                    : settings.backgroundColor,
+                                backgroundColorBottom:
+                                  settings.backgroundMode === 'auto'
+                                    ? theme === 'dark'
+                                      ? '#131A26'
+                                      : '#E2E8F0'
+                                    : settings.backgroundColorBottom,
+                              });
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                            resolvedBg.mode === opt.id
+                              ? 'bg-[#2962FF] text-white'
+                              : 'text-slate-600 dark:text-[#8693A6] hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {resolvedBg.mode === 'gradient' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
+                      <ColorSwatchInput
+                        label="Top color"
+                        value={resolvedBg.primaryColor}
+                        onChange={(v) => updateMany({ backgroundMode: 'gradient', backgroundColor: v })}
+                      />
+                      <ColorSwatchInput
+                        label="Bottom color"
+                        value={resolvedBg.bottomColor}
+                        onChange={(v) =>
+                          updateMany({ backgroundMode: 'gradient', backgroundColorBottom: v })
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <ColorSwatchInput
+                        label="Background color"
+                        value={resolvedBg.primaryColor}
+                        onChange={(v) => updateMany({ backgroundMode: 'solid', backgroundColor: v })}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-600 dark:text-[#9AA5B8]">Presets</span>
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                          {[
+                            { color: '#0B0E14', title: 'Vantage Dark (#0B0E14)' },
+                            { color: '#000000', title: 'Pure Black (#000000)' },
+                            { color: '#131722', title: 'TradingView Dark (#131722)' },
+                            { color: '#181C27', title: 'Midnight Slate (#181C27)' },
+                            { color: '#0F172A', title: 'Deep Navy (#0F172A)' },
+                            { color: '#F8FAFC', title: 'Soft Light (#F8FAFC)' },
+                            { color: '#FFFFFF', title: 'Pure White (#FFFFFF)' },
+                            { color: '#E2E8F0', title: 'Cool Gray (#E2E8F0)' },
+                          ].map((preset) => {
+                            const active =
+                              resolvedBg.mode === 'solid' &&
+                              resolvedBg.primaryColor.toUpperCase() === preset.color;
+                            return (
+                              <button
+                                key={preset.color}
+                                type="button"
+                                title={preset.title}
+                                aria-label={preset.title}
+                                onClick={() =>
+                                  updateMany({
+                                    backgroundMode: 'solid',
+                                    backgroundColor: preset.color,
+                                  })
+                                }
+                                className={`w-5 h-5 rounded-xs border transition-transform cursor-pointer hover:scale-110 ${
+                                  active
+                                    ? 'ring-2 ring-[#2962FF] border-white dark:border-[#0B0E14]'
+                                    : 'border-black/20 dark:border-white/20'
+                                }`}
+                                style={{ backgroundColor: preset.color }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-slate-200 dark:border-[#222938] flex items-center justify-between gap-4">
                   <div>
                     <div className="text-[13px] font-medium text-slate-800 dark:text-[#E6ECF5]">
                       Grid lines

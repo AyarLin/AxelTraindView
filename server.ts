@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -21,9 +23,86 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
+const SNAPSHOT_DIR = path.join(os.tmpdir(), 'vantagefx-snapshots');
+const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+const MAX_SNAPSHOT_CACHE = 100;
+const snapshotCache = new Map<string, Buffer>();
+
+function ensureSnapshotDir() {
+  try {
+    fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
+  } catch {
+    // Ignore directory creation errors
+  }
+}
+
+function storeSnapshot(id: string, buf: Buffer) {
+  snapshotCache.set(id, buf);
+  if (snapshotCache.size > MAX_SNAPSHOT_CACHE) {
+    const oldestKey = snapshotCache.keys().next().value;
+    if (oldestKey) snapshotCache.delete(oldestKey);
+  }
+  try {
+    ensureSnapshotDir();
+    fs.writeFileSync(path.join(SNAPSHOT_DIR, `${id}.png`), buf);
+  } catch {
+    // Ignore temp disk persistence errors
+  }
+}
+
+function loadSnapshot(id: string): Buffer | null {
+  const cached = snapshotCache.get(id);
+  if (cached) return cached;
+  try {
+    const filePath = path.join(SNAPSHOT_DIR, `${id}.png`);
+    if (fs.existsSync(filePath)) {
+      const buf = fs.readFileSync(filePath);
+      snapshotCache.set(id, buf);
+      return buf;
+    }
+  } catch {
+    // Ignore disk read errors
+  }
+  return null;
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+
+  app.post('/api/snapshots', express.json({ limit: '12mb' }), (req, res) => {
+    const raw = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
+    const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+    if (!match) {
+      res.status(400).json({ error: 'Invalid PNG snapshot payload.' });
+      return;
+    }
+    const buf = Buffer.from(match[1], 'base64');
+    if (buf.length === 0 || buf.length > MAX_SNAPSHOT_BYTES) {
+      res.status(413).json({ error: 'Snapshot image exceeds size limit.' });
+      return;
+    }
+    const id = crypto.randomBytes(6).toString('base64url');
+    storeSnapshot(id, buf);
+    res.status(201).json({ id, url: `/api/snapshots/${id}.png` });
+  });
+
+  app.get('/api/snapshots/:id', (req, res) => {
+    const rawId = req.params.id.replace(/\.png$/i, '');
+    if (!/^[A-Za-z0-9_-]{4,32}$/.test(rawId)) {
+      res.status(400).send('Invalid snapshot ID.');
+      return;
+    }
+    const buf = loadSnapshot(rawId);
+    if (!buf) {
+      res.status(404).send('Snapshot not found or expired.');
+      return;
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Content-Disposition', `inline; filename="vantagefx-${rawId}.png"`);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.status(200).send(buf);
+  });
 
   app.get('/api/oanda/status', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, max-age=0');

@@ -14,7 +14,12 @@ import {
   type DrawingToolType,
   type ToolStylePresetsMap,
 } from '../types/drawings';
-import { DEFAULT_CHART_SETTINGS, type ChartSettings, type ChartTimezone } from '../types/settings';
+import {
+  DEFAULT_CHART_SETTINGS,
+  resolveChartBackground,
+  type ChartSettings,
+  type ChartTimezone,
+} from '../types/settings';
 import {
   INSTRUMENTS,
   TIMEFRAMES,
@@ -52,10 +57,17 @@ import { FavoritesToolbar } from './FavoritesToolbar';
 import { ObjectTreePanel } from './ObjectTreePanel';
 import { SelectedDrawingBar } from './SelectedDrawingBar';
 
+export interface ChartSnapshotResult {
+  blob: Blob;
+  dataUrl: string;
+  filename: string;
+}
+
 export interface ForexChartHandle {
   resetZoom: () => void;
   undo: () => void;
   redo: () => void;
+  captureSnapshot: () => Promise<ChartSnapshotResult | null>;
 }
 
 function UtcClockBadge({ timezone }: { timezone: ChartTimezone }) {
@@ -81,6 +93,7 @@ function OhlcvBarValues({
   showVolume,
   bullColor,
   bearColor,
+  isDarkSurface,
   hoverListenerRef,
 }: {
   latestCandle: CandleBar | null;
@@ -90,6 +103,7 @@ function OhlcvBarValues({
   showVolume: boolean;
   bullColor: string;
   bearColor: string;
+  isDarkSurface: boolean;
   hoverListenerRef: React.RefObject<((bar: HoveredCandleInfo | null) => void) | null>;
 }) {
   const [hoveredBar, setHoveredBar] = useState<HoveredCandleInfo | null>(null);
@@ -112,20 +126,23 @@ function OhlcvBarValues({
 
   if (!showOhlcv && !showBarChange && !showVolume) return null;
 
+  const mutedClass = isDarkSurface ? 'text-[#8693A6]' : 'text-slate-500';
+  const volValueClass = isDarkSurface ? 'text-[#CBD5E1]' : 'text-slate-700';
+
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono tabular-nums">
       {showOhlcv && (
         <>
-          <span className="text-slate-500 dark:text-[#8693A6]">
+          <span className={mutedClass}>
             O <span style={{ color: valColor }}>{formatPrice(activeBar.open, decimals)}</span>
           </span>
-          <span className="text-slate-500 dark:text-[#8693A6]">
+          <span className={mutedClass}>
             H <span style={{ color: valColor }}>{formatPrice(activeBar.high, decimals)}</span>
           </span>
-          <span className="text-slate-500 dark:text-[#8693A6]">
+          <span className={mutedClass}>
             L <span style={{ color: valColor }}>{formatPrice(activeBar.low, decimals)}</span>
           </span>
-          <span className="text-slate-500 dark:text-[#8693A6]">
+          <span className={mutedClass}>
             C <span style={{ color: valColor }}>{formatPrice(activeBar.close, decimals)}</span>
           </span>
         </>
@@ -136,9 +153,9 @@ function OhlcvBarValues({
         </span>
       )}
       {showVolume && (
-        <span className="text-slate-500 dark:text-[#8693A6] hidden sm:inline">
+        <span className={`${mutedClass} hidden sm:inline`}>
           Vol{' '}
-          <span className="text-slate-700 dark:text-[#CBD5E1]">
+          <span className={volValueClass}>
             {formatVolume(activeBar.volume)}
           </span>
         </span>
@@ -196,6 +213,7 @@ export function ForexChart({
 }: ForexChartProps) {
   const [chartApi, setChartApi] = useState<ChartCoordinateApi | null>(null);
   const chartApiRef = useRef<ChartCoordinateApi | null>(null);
+  const chartViewportRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreHistoryRef = useRef(onLoadMoreHistory);
   onLoadMoreHistoryRef.current = onLoadMoreHistory;
 
@@ -597,17 +615,127 @@ export function ForexChart({
     chartApiRef.current.setVisibleTimeRange(Math.max(firstTime, fromTime), lastTime);
   };
 
+  const needsSetup = status !== null && !status.configured;
+  const chartBg = useMemo(() => resolveChartBackground(settings, theme), [settings, theme]);
+
+  const handleCaptureSnapshot = useCallback(async (): Promise<ChartSnapshotResult | null> => {
+    const srcCanvas = chartApiRef.current?.takeScreenshot();
+    if (!srcCanvas || srcCanvas.width === 0 || srcCanvas.height === 0) return null;
+
+    const out = document.createElement('canvas');
+    out.width = srcCanvas.width;
+    out.height = srcCanvas.height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(srcCanvas, 0, 0);
+
+    const viewW = chartViewportRef.current?.clientWidth || srcCanvas.width;
+    const dpr = Math.max(1, srcCanvas.width / Math.max(1, viewW));
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const primaryText = chartBg.isDarkSurface ? '#E6ECF5' : '#0F172A';
+    const mutedText = chartBg.isDarkSurface ? '#8693A6' : '#64748B';
+    const sepText = chartBg.isDarkSurface ? '#3B4659' : '#CBD5E1';
+
+    let cursorX = 14;
+    let cursorY = 18;
+    const maxLineX = Math.max(240, viewW - 90);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    if (settings.showLegendTitle) {
+      ctx.font = '600 13px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillStyle = primaryText;
+      ctx.fillText(spec.symbol, cursorX, cursorY);
+      cursorX += ctx.measureText(spec.symbol).width + 8;
+
+      ctx.font = '400 12px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillStyle = sepText;
+      ctx.fillText('·', cursorX, cursorY);
+      cursorX += 10;
+
+      ctx.font = '500 12px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillStyle = mutedText;
+      ctx.fillText(timeframe, cursorX, cursorY);
+      cursorX += ctx.measureText(timeframe).width + 8;
+
+      ctx.fillStyle = sepText;
+      ctx.fillText('·', cursorX, cursorY);
+      cursorX += 10;
+
+      ctx.font = '400 12px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillStyle = mutedText;
+      ctx.fillText('OANDA', cursorX, cursorY);
+      cursorX += ctx.measureText('OANDA').width + 16;
+    }
+
+    const latestBar = candles[candles.length - 1] ?? null;
+    if (latestBar && (settings.showLegendOhlcv || settings.showLegendBarChange)) {
+      const delta = latestBar.close - latestBar.open;
+      const deltaPct =
+        latestBar.open > 0 ? ((latestBar.close - latestBar.open) / latestBar.open) * 100 : null;
+      const valColor = delta >= 0 ? settings.bullBodyColor : settings.bearBodyColor;
+
+      if (cursorX > maxLineX - 240) {
+        cursorX = 14;
+        cursorY += 18;
+      }
+
+      ctx.font = '400 11.5px "JetBrains Mono", ui-monospace, monospace';
+      if (settings.showLegendOhlcv) {
+        const parts: [string, string][] = [
+          ['O ', formatPrice(latestBar.open, spec.decimals)],
+          ['H ', formatPrice(latestBar.high, spec.decimals)],
+          ['L ', formatPrice(latestBar.low, spec.decimals)],
+          ['C ', formatPrice(latestBar.close, spec.decimals)],
+        ];
+        for (const [label, val] of parts) {
+          ctx.fillStyle = mutedText;
+          ctx.fillText(label, cursorX, cursorY);
+          cursorX += ctx.measureText(label).width;
+          ctx.fillStyle = valColor;
+          ctx.fillText(val, cursorX, cursorY);
+          cursorX += ctx.measureText(val).width + 10;
+        }
+      }
+
+      if (settings.showLegendBarChange) {
+        const changeText = `${formatSignedPriceDiff(delta, spec.decimals)} (${formatSignedPct(deltaPct)})`;
+        ctx.fillStyle = valColor;
+        ctx.fillText(changeText, cursorX, cursorY);
+      }
+    }
+
+    ctx.restore();
+
+    const dataUrl = out.toDataURL('image/png');
+    const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, 'image/png'));
+    if (!blob) return null;
+
+    const now = new Date();
+    const stamp = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      now.getUTCDate()
+    ).padStart(2, '0')}_${String(now.getUTCHours()).padStart(2, '0')}-${String(
+      now.getUTCMinutes()
+    ).padStart(2, '0')}-${String(now.getUTCSeconds()).padStart(2, '0')}`;
+    const filename = `${spec.symbol.replace('/', '')}_${timeframe}_${stamp}.png`;
+
+    return { blob, dataUrl, filename };
+  }, [candles, chartBg.isDarkSurface, settings, spec, timeframe]);
+
   useImperativeHandle(
     ref,
     () => ({
       resetZoom: handleResetZoom,
       undo: handleUndo,
       redo: handleRedo,
+      captureSnapshot: handleCaptureSnapshot,
     }),
-    [handleResetZoom, handleUndo, handleRedo]
+    [handleResetZoom, handleUndo, handleRedo, handleCaptureSnapshot]
   );
-
-  const needsSetup = status !== null && !status.configured;
 
   return (
     <div className="flex-1 flex min-w-0 min-h-0 relative bg-slate-50 dark:bg-[#0B0E14]">
@@ -690,7 +818,14 @@ export function ForexChart({
 
         {/* Main Chart Viewport */}
         <div
+          ref={chartViewportRef}
           className="relative flex-1 min-h-0 w-full"
+          style={{
+            background:
+              chartBg.mode === 'gradient'
+                ? `linear-gradient(to bottom, ${chartBg.primaryColor}, ${chartBg.bottomColor})`
+                : chartBg.primaryColor,
+          }}
           onContextMenu={(e) => {
             if (activeTool !== 'cursor') {
               e.preventDefault();
@@ -702,22 +837,46 @@ export function ForexChart({
           <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 pr-24">
             {settings.showLegendTitle && (
               <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-slate-900 dark:text-[#E6ECF5]">
+                <span
+                  className={`text-sm font-semibold ${
+                    chartBg.isDarkSurface ? 'text-[#E6ECF5]' : 'text-slate-900'
+                  }`}
+                >
                   {spec.symbol}
                 </span>
-                <span className="text-xs text-slate-500 dark:text-[#8693A6] hidden sm:inline">
+                <span
+                  className={`text-xs hidden sm:inline ${
+                    chartBg.isDarkSurface ? 'text-[#8693A6]' : 'text-slate-500'
+                  }`}
+                >
                   {spec.name}
                 </span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
+                <span
+                  aria-hidden="true"
+                  className={chartBg.isDarkSurface ? 'text-[#2B3548]' : 'text-slate-300'}
+                >
                   ·
                 </span>
-                <span className="text-xs font-mono text-slate-600 dark:text-[#8693A6]">
+                <span
+                  className={`text-xs font-mono ${
+                    chartBg.isDarkSurface ? 'text-[#8693A6]' : 'text-slate-600'
+                  }`}
+                >
                   {timeframe}
                 </span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-[#2B3548]">
+                <span
+                  aria-hidden="true"
+                  className={chartBg.isDarkSurface ? 'text-[#2B3548]' : 'text-slate-300'}
+                >
                   ·
                 </span>
-                <span className="text-xs text-slate-500 dark:text-[#8693A6]">OANDA</span>
+                <span
+                  className={`text-xs ${
+                    chartBg.isDarkSurface ? 'text-[#8693A6]' : 'text-slate-500'
+                  }`}
+                >
+                  OANDA
+                </span>
               </div>
             )}
 
@@ -729,11 +888,16 @@ export function ForexChart({
               showVolume={showVolume && settings.showLegendVolume}
               bullColor={settings.bullBodyColor}
               bearColor={settings.bearBodyColor}
+              isDarkSurface={chartBg.isDarkSurface}
               hoverListenerRef={hoverListenerRef}
             />
 
             {settings.showLegendBidAsk && quote && quote.instrument === instrument && (
-              <div className="hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums text-slate-500 dark:text-[#8693A6]">
+              <div
+                className={`hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums ${
+                  chartBg.isDarkSurface ? 'text-[#8693A6]' : 'text-slate-500'
+                }`}
+              >
                 <span>
                   Bid{' '}
                   <span style={{ color: settings.bidLineColor }}>
@@ -748,7 +912,7 @@ export function ForexChart({
                 </span>
                 <span>
                   Spread{' '}
-                  <span className="text-slate-700 dark:text-[#CBD5E1]">
+                  <span className={chartBg.isDarkSurface ? 'text-[#CBD5E1]' : 'text-slate-700'}>
                     {formatSpreadPips(quote.spreadPips)} pips
                   </span>
                 </span>
@@ -811,7 +975,8 @@ export function ForexChart({
             instrument={instrument}
             timeframe={timeframe}
             candles={candles}
-            theme={theme}
+            theme={chartBg.isDarkSurface ? 'dark' : 'light'}
+            chartBgColor={chartBg.primaryColor}
             activeTool={activeTool}
             selectedId={selectedDrawingId}
             selectedIds={selectedDrawingIds}

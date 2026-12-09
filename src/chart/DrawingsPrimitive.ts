@@ -47,6 +47,7 @@ export interface DrawingsPrimitiveState {
   showLastPriceLabel: boolean;
   chartType: ChartType;
   lineChartColor: string;
+  chartBgColor?: string;
 }
 
 function formatCountdown(secondsLeft: number): string {
@@ -227,7 +228,7 @@ class MainPaneRenderer implements IPrimitivePaneRenderer {
               ctx.fillStyle = dotColor;
               ctx.fill();
               ctx.lineWidth = 1.5;
-              ctx.strokeStyle = isDark ? '#0B0E14' : '#F8FAFC';
+              ctx.strokeStyle = state.chartBgColor ?? (isDark ? '#0B0E14' : '#F8FAFC');
               ctx.stroke();
 
               ctx.restore();

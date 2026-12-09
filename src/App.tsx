@@ -463,6 +463,7 @@ export default function App() {
         watchlistOpen={watchlistOpen}
         onToggleWatchlist={() => setWatchlistOpen((o) => !o)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onCaptureSnapshot={() => chartRef.current?.captureSnapshot() ?? Promise.resolve(null)}
         status={status}
         liveActive={liveActive}
       />
@@ -505,6 +506,7 @@ export default function App() {
 
       <ChartSettingsModal
         open={settingsOpen}
+        theme={theme}
         settings={chartSettings}
         onChange={setChartSettings}
         onClose={() => setSettingsOpen(false)}

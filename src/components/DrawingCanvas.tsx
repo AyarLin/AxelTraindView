@@ -44,6 +44,7 @@ interface DrawingCanvasProps {
   magnetEnabled: boolean;
   drawingsLocked: boolean;
   chartType?: ChartType;
+  chartBgColor?: string;
 }
 
 const ANGLE_SNAP_TOOLS = new Set<DrawingToolType>([
@@ -63,6 +64,7 @@ export function DrawingCanvas({
   timeframe,
   candles,
   theme,
+  chartBgColor,
   activeTool,
   selectedId,
   selectedIds = [],
@@ -943,7 +945,7 @@ export function DrawingCanvas({
                 const textAlignH = resolvedStyle.fibTextAlignH ?? 'center';
                 const textAlignV = resolvedStyle.fibTextAlignV ?? 'middle';
                 const fibFontSize = Math.max(9, Math.min(28, resolvedStyle.fibFontSize ?? 12));
-                const backdropColor = theme === 'dark' ? '#0B0E14' : '#F8FAFC';
+                const backdropColor = chartBgColor ?? (theme === 'dark' ? '#0B0E14' : '#F8FAFC');
 
                 const visX1 = Math.max(0, x1);
                 const visX2 = Math.min(plotW, x2);

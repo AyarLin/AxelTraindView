@@ -2,6 +2,7 @@ export type ChartType = 'candles' | 'line';
 export type GridMode = 'none' | 'both' | 'vertical' | 'horizontal';
 export type CrosshairLineStyle = 'dashed' | 'solid' | 'dotted';
 export type ChartTimezone = 'UTC' | 'local';
+export type ChartBackgroundMode = 'auto' | 'solid' | 'gradient';
 
 export interface ChartSettings {
   // Symbol / Chart Type & Candles
@@ -34,6 +35,9 @@ export interface ChartSettings {
   timezone: ChartTimezone;
 
   // Canvas, Margins & Crosshair
+  backgroundMode: ChartBackgroundMode;
+  backgroundColor: string;
+  backgroundColorBottom: string;
   gridMode: GridMode;
   crosshairStyle: CrosshairLineStyle;
   crosshairColor: string;
@@ -76,6 +80,9 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
   showHighLowLines: false,
   timezone: 'UTC',
 
+  backgroundMode: 'auto',
+  backgroundColor: '#0B0E14',
+  backgroundColorBottom: '#131A26',
   gridMode: 'none',
   crosshairStyle: 'dashed',
   crosshairColor: '#8693A6',
@@ -89,6 +96,66 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
   askLineColor: '#2962FF',
   magnetEnabled: false,
 };
+
+function parseHexLuminance(hex: string): number {
+  const clean = hex.replace('#', '').trim();
+  let r = 11;
+  let g = 14;
+  let b = 20;
+  if (clean.length === 3) {
+    r = parseInt(clean[0] + clean[0], 16);
+    g = parseInt(clean[1] + clean[1], 16);
+    b = parseInt(clean[2] + clean[2], 16);
+  } else if (clean.length >= 6) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  }
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return 20;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+export function resolveChartBackground(
+  settings: Pick<ChartSettings, 'backgroundMode' | 'backgroundColor' | 'backgroundColorBottom'>,
+  theme: 'dark' | 'light'
+): {
+  mode: ChartBackgroundMode;
+  primaryColor: string;
+  bottomColor: string;
+  isDarkSurface: boolean;
+} {
+  const mode: ChartBackgroundMode = settings.backgroundMode ?? 'auto';
+  const themeDefault = theme === 'dark' ? '#0B0E14' : '#F8FAFC';
+
+  if (mode === 'auto') {
+    return {
+      mode: 'auto',
+      primaryColor: themeDefault,
+      bottomColor: themeDefault,
+      isDarkSurface: theme === 'dark',
+    };
+  }
+
+  if (mode === 'gradient') {
+    const top = settings.backgroundColor || themeDefault;
+    const bottom = settings.backgroundColorBottom || (theme === 'dark' ? '#131A26' : '#E2E8F0');
+    const avgLum = (parseHexLuminance(top) + parseHexLuminance(bottom)) * 0.5;
+    return {
+      mode: 'gradient',
+      primaryColor: top,
+      bottomColor: bottom,
+      isDarkSurface: avgLum < 140,
+    };
+  }
+
+  const solid = settings.backgroundColor || themeDefault;
+  return {
+    mode: 'solid',
+    primaryColor: solid,
+    bottomColor: solid,
+    isDarkSurface: parseHexLuminance(solid) < 140,
+  };
+}
 
 const SETTINGS_STORAGE_KEY = 'vantagefx:chart-settings:v1';
 

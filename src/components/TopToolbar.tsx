@@ -1,6 +1,12 @@
 import {
+  Camera,
   Check,
   ChevronDown,
+  Copy,
+  Download,
+  ExternalLink,
+  Link2,
+  Loader2,
   Moon,
   PanelRightClose,
   PanelRightOpen,
@@ -10,6 +16,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChartSnapshotResult } from './ForexChart';
 import {
   INSTRUMENT_LIST,
   INSTRUMENTS,
@@ -45,6 +52,7 @@ interface TopToolbarProps {
   watchlistOpen: boolean;
   onToggleWatchlist: () => void;
   onOpenSettings: () => void;
+  onCaptureSnapshot?: () => Promise<ChartSnapshotResult | null>;
   status: OandaStatusResponse | null;
   liveActive: boolean;
 }
@@ -136,14 +144,26 @@ export function TopToolbar({
   watchlistOpen,
   onToggleWatchlist,
   onOpenSettings,
+  onCaptureSnapshot,
 }: TopToolbarProps) {
   const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
   const [symbolSearch, setSymbolSearch] = useState('');
   const [tfMenuOpen, setTfMenuOpen] = useState(false);
+  const [snapshotMenuOpen, setSnapshotMenuOpen] = useState(false);
+  const [snapshotBusyAction, setSnapshotBusyAction] = useState<
+    'download' | 'copy' | 'link' | null
+  >(null);
+  const [snapshotToast, setSnapshotToast] = useState<{
+    message: string;
+    linkUrl?: string;
+    isError?: boolean;
+  } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
 
   const symbolMenuRef = useRef<HTMLDivElement | null>(null);
   const tfMenuRef = useRef<HTMLDivElement | null>(null);
+  const snapshotMenuRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSpec = INSTRUMENTS[selectedInstrument];
@@ -178,7 +198,7 @@ export function TopToolbar({
   }, [symbolMenuOpen]);
 
   useEffect(() => {
-    if (!symbolMenuOpen && !tfMenuOpen) return;
+    if (!symbolMenuOpen && !tfMenuOpen && !snapshotMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (symbolMenuOpen && symbolMenuRef.current && !symbolMenuRef.current.contains(target)) {
@@ -187,11 +207,15 @@ export function TopToolbar({
       if (tfMenuOpen && tfMenuRef.current && !tfMenuRef.current.contains(target)) {
         setTfMenuOpen(false);
       }
+      if (snapshotMenuOpen && snapshotMenuRef.current && !snapshotMenuRef.current.contains(target)) {
+        setSnapshotMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSymbolMenuOpen(false);
         setTfMenuOpen(false);
+        setSnapshotMenuOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -200,7 +224,158 @@ export function TopToolbar({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [symbolMenuOpen, tfMenuOpen]);
+  }, [symbolMenuOpen, tfMenuOpen, snapshotMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showSnapshotToast = (
+    message: string,
+    opts?: { linkUrl?: string; isError?: boolean; durationMs?: number }
+  ) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setSnapshotToast({ message, linkUrl: opts?.linkUrl, isError: opts?.isError });
+    toastTimerRef.current = window.setTimeout(() => {
+      setSnapshotToast(null);
+      toastTimerRef.current = null;
+    }, opts?.durationMs ?? (opts?.linkUrl ? 6000 : 3200));
+  };
+
+  const copyTextFallback = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand copy
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const triggerDownloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadSnapshot = async () => {
+    if (!onCaptureSnapshot || snapshotBusyAction) return;
+    setSnapshotBusyAction('download');
+    try {
+      const snap = await onCaptureSnapshot();
+      if (!snap) {
+        showSnapshotToast('Chart is not ready to capture yet.', { isError: true });
+        return;
+      }
+      triggerDownloadBlob(snap.blob, snap.filename);
+      setSnapshotMenuOpen(false);
+      showSnapshotToast(`Downloaded ${snap.filename}`);
+    } catch {
+      showSnapshotToast('Failed to download chart image.', { isError: true });
+    } finally {
+      setSnapshotBusyAction(null);
+    }
+  };
+
+  const handleCopySnapshotImage = async () => {
+    if (!onCaptureSnapshot || snapshotBusyAction) return;
+    setSnapshotBusyAction('copy');
+    let capturedSnap: ChartSnapshotResult | null = null;
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const item = new ClipboardItem({
+          'image/png': onCaptureSnapshot().then((snap) => {
+            if (!snap) throw new Error('NO_SNAPSHOT');
+            capturedSnap = snap;
+            return snap.blob;
+          }),
+        });
+        await navigator.clipboard.write([item]);
+        setSnapshotMenuOpen(false);
+        showSnapshotToast('Chart image copied to clipboard');
+        return;
+      }
+      const snap = await onCaptureSnapshot();
+      if (!snap) {
+        showSnapshotToast('Chart is not ready to capture yet.', { isError: true });
+        return;
+      }
+      triggerDownloadBlob(snap.blob, snap.filename);
+      setSnapshotMenuOpen(false);
+      showSnapshotToast('Clipboard image unavailable — downloaded PNG instead');
+    } catch {
+      const snap = capturedSnap ?? (await onCaptureSnapshot().catch(() => null));
+      if (snap) {
+        triggerDownloadBlob(snap.blob, snap.filename);
+        setSnapshotMenuOpen(false);
+        showSnapshotToast('Clipboard blocked in browser — downloaded PNG instead');
+      } else {
+        showSnapshotToast('Unable to copy chart image.', { isError: true });
+      }
+    } finally {
+      setSnapshotBusyAction(null);
+    }
+  };
+
+  const handleCopySnapshotLink = async () => {
+    if (!onCaptureSnapshot || snapshotBusyAction) return;
+    setSnapshotBusyAction('link');
+    try {
+      const snap = await onCaptureSnapshot();
+      if (!snap) {
+        showSnapshotToast('Chart is not ready to capture yet.', { isError: true });
+        return;
+      }
+      const res = await fetch('/api/snapshots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl: snap.dataUrl }),
+      });
+      if (!res.ok) {
+        throw new Error('UPLOAD_FAILED');
+      }
+      const payload = (await res.json()) as { url?: string };
+      if (!payload.url) throw new Error('NO_URL');
+      const fullUrl = new URL(payload.url, window.location.origin).toString();
+      const copied = await copyTextFallback(fullUrl);
+      setSnapshotMenuOpen(false);
+      showSnapshotToast(
+        copied ? 'Image link copied to clipboard' : 'Snapshot link created',
+        { linkUrl: fullUrl }
+      );
+    } catch {
+      showSnapshotToast('Unable to create shareable image link.', { isError: true });
+    } finally {
+      setSnapshotBusyAction(null);
+    }
+  };
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -515,6 +690,84 @@ export function TopToolbar({
           <FullscreenIcon active={isFullscreen} />
         </button>
 
+        {/* Camera / Chart Snapshot Dropdown */}
+        {onCaptureSnapshot && (
+          <div ref={snapshotMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setSnapshotMenuOpen((v) => !v)}
+              title="Take a snapshot"
+              aria-label="Take a snapshot"
+              aria-haspopup="menu"
+              aria-expanded={snapshotMenuOpen}
+              className={`h-7 w-7 flex items-center justify-center rounded-[5px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+                snapshotMenuOpen
+                  ? 'bg-slate-200 text-slate-900 dark:bg-[#2A2E39] dark:text-[#F0F3FA]'
+                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-[#B2B5BE] dark:hover:text-[#F0F3FA] dark:hover:bg-[#1E222D]'
+              }`}
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+
+            {snapshotMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Chart snapshot"
+                className="absolute right-0 top-full mt-1.5 w-60 py-1.5 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#2A2E39] shadow-2xl z-50"
+              >
+                <div className="px-3 pt-1 pb-1.5 text-[10px] font-medium tracking-wider uppercase text-slate-400 dark:text-[#787B86] select-none">
+                  Chart snapshot
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={snapshotBusyAction !== null}
+                  onClick={() => void handleDownloadSnapshot()}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#222836] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {snapshotBusyAction === 'download' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2962FF] shrink-0" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-slate-500 dark:text-[#9BA3B4] shrink-0" />
+                  )}
+                  <span>Download image</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={snapshotBusyAction !== null}
+                  onClick={() => void handleCopySnapshotImage()}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#222836] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {snapshotBusyAction === 'copy' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2962FF] shrink-0" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-[#9BA3B4] shrink-0" />
+                  )}
+                  <span>Copy image</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={snapshotBusyAction !== null}
+                  onClick={() => void handleCopySnapshotLink()}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#222836] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {snapshotBusyAction === 'link' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2962FF] shrink-0" />
+                  ) : (
+                    <Link2 className="w-3.5 h-3.5 text-slate-500 dark:text-[#9BA3B4] shrink-0" />
+                  )}
+                  <span>Copy link to the chart image</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           onClick={onToggleTheme}
@@ -539,6 +792,35 @@ export function TopToolbar({
           )}
         </button>
       </div>
+
+      {snapshotToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-3.5 py-2.5 rounded-md bg-white dark:bg-[#161B26] border border-slate-200 dark:border-[#2A2E39] shadow-2xl text-xs text-slate-800 dark:text-[#E6ECF5]"
+        >
+          <span
+            className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+              snapshotToast.isError
+                ? 'bg-[#F23645]/15 text-[#F23645]'
+                : 'bg-[#089981]/15 text-[#089981]'
+            }`}
+          >
+            <Check className="w-3 h-3" />
+          </span>
+          <span>{snapshotToast.message}</span>
+          {snapshotToast.linkUrl && (
+            <a
+              href={snapshotToast.linkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2962FF]/12 text-[#2962FF] dark:text-[#759DFF] hover:bg-[#2962FF]/20 font-medium transition-colors"
+            >
+              <span>Open</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      )}
     </header>
   );
 }

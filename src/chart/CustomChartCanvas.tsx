@@ -37,6 +37,7 @@ import {
 } from '../types/forex';
 import {
   DEFAULT_CHART_SETTINGS,
+  resolveChartBackground,
   type ChartSettings,
   type ChartType,
   type CrosshairLineStyle,
@@ -118,6 +119,7 @@ export interface ChartCoordinateApi {
   updateCrosshair: (clientX: number, clientY: number, active: boolean) => void;
   zoomAtClientPos: (clientX: number, clientY: number, deltaX: number, deltaY: number) => void;
   hitTestDrawingAtClient: (clientX: number, clientY: number) => DrawingItem | null;
+  takeScreenshot: () => HTMLCanvasElement | null;
 }
 
 export interface HoveredCandleInfo {
@@ -592,12 +594,20 @@ export function CustomChartCanvas({
     if (!container) return;
 
     const init = propsRef.current;
-    const isDark = init.theme === 'dark';
+    const initBg = resolveChartBackground(init.settings, init.theme);
+    const isDark = initBg.isDarkSurface;
 
     const chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: isDark ? '#0B0E14' : '#F8FAFC' },
+        background:
+          initBg.mode === 'gradient'
+            ? {
+                type: ColorType.VerticalGradient,
+                topColor: initBg.primaryColor,
+                bottomColor: initBg.bottomColor,
+              }
+            : { type: ColorType.Solid, color: initBg.primaryColor },
         textColor: isDark ? '#8693A6' : '#475569',
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: 11,
@@ -749,7 +759,7 @@ export function CustomChartCanvas({
       marqueeRect: null,
       activeToolIsCursor: init.activeTool === 'cursor',
       drawingsHidden: init.drawingsHidden,
-      theme: init.theme,
+      theme: isDark ? 'dark' : 'light',
       timezone: init.settings.timezone,
       crosshairOutsideLogical: null,
       candles: candlesRef.current,
@@ -760,6 +770,7 @@ export function CustomChartCanvas({
       showLastPriceLabel: init.settings.showLastPriceLabel,
       chartType: init.settings.chartType,
       lineChartColor: init.settings.lineChartColor,
+      chartBgColor: initBg.primaryColor,
     });
     const initialMainSeries = isLineInit ? lineSeries : candleSeries;
     initialMainSeries.attachPrimitive(primitive);
@@ -856,13 +867,21 @@ export function CustomChartCanvas({
     const watermark = watermarkRef.current;
     if (!chart || !candleSeries || !lineSeries || !volumeSeries) return;
 
-    const isDark = theme === 'dark';
+    const bg = resolveChartBackground(settings, theme);
+    const isDark = bg.isDarkSurface;
     const borderColor = isDark ? '#1E2634' : '#CBD5E1';
     const gridColor = isDark ? 'rgba(134, 147, 166, 0.08)' : 'rgba(15, 23, 42, 0.06)';
 
     chart.applyOptions({
       layout: {
-        background: { type: ColorType.Solid, color: isDark ? '#0B0E14' : '#F8FAFC' },
+        background:
+          bg.mode === 'gradient'
+            ? {
+                type: ColorType.VerticalGradient,
+                topColor: bg.primaryColor,
+                bottomColor: bg.bottomColor,
+              }
+            : { type: ColorType.Solid, color: bg.primaryColor },
         textColor: isDark ? '#8693A6' : '#475569',
       },
       rightPriceScale: {
@@ -1136,6 +1155,7 @@ export function CustomChartCanvas({
       prevCandlesObjRef.current && orderedCandles === prevCandlesObjRef.current
         ? renderedTfSecondsRef.current
         : tfSeconds;
+    const bg = resolveChartBackground(settings, theme);
     primitiveRef.current?.setState({
       drawings,
       selectedId: effectiveIds[0] ?? null,
@@ -1143,7 +1163,7 @@ export function CustomChartCanvas({
       hoveredId: canHover ? hoveredIdRef.current : null,
       activeToolIsCursor: activeTool === 'cursor',
       drawingsHidden,
-      theme,
+      theme: bg.isDarkSurface ? 'dark' : 'light',
       timezone: settings.timezone,
       candles: orderedCandles,
       tfSeconds: matchedTfSeconds,
@@ -1153,6 +1173,7 @@ export function CustomChartCanvas({
       showLastPriceLabel: settings.showLastPriceLabel,
       chartType: settings.chartType,
       lineChartColor: settings.lineChartColor,
+      chartBgColor: bg.primaryColor,
     });
   }, [
     drawings,
@@ -1161,6 +1182,9 @@ export function CustomChartCanvas({
     activeTool,
     drawingsHidden,
     theme,
+    settings.backgroundMode,
+    settings.backgroundColor,
+    settings.backgroundColorBottom,
     settings.timezone,
     orderedCandles,
     tfSeconds,
@@ -1472,6 +1496,11 @@ export function CustomChartCanvas({
         });
         chart.priceScale('right').setAutoScale(true);
         notifyViewportListeners();
+      },
+      takeScreenshot: () => {
+        const chart = chartRef.current;
+        if (!chart) return null;
+        return chart.takeScreenshot(true, false);
       },
       updateCrosshair: (clientX: number, clientY: number, active: boolean) => {
         const chart = chartRef.current;
