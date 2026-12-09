@@ -5,8 +5,11 @@ import { TopToolbar } from './components/TopToolbar';
 import { WatchlistSidebar } from './components/WatchlistSidebar';
 import {
   loadChartSettings,
+  resolveCtrlMagnetMode,
   saveChartSettings,
   type ChartSettings,
+  type MagnetMode,
+  type MagnetStrength,
 } from './types/settings';
 import {
   ApiClientError,
@@ -68,6 +71,7 @@ export default function App() {
     canUndo: false,
     canRedo: false,
   });
+  const [replayActive, setReplayActive] = useState<boolean>(false);
   const [ctrlHeld, setCtrlHeld] = useState<boolean>(false);
 
   const [status, setStatus] = useState<OandaStatusResponse | null>(null);
@@ -119,12 +123,19 @@ export default function App() {
     setChartSettings((prev) => ({ ...prev, magnetEnabled: !prev.magnetEnabled }));
   }, []);
 
+  const handleSelectMagnetStrength = useCallback((magnetStrength: MagnetStrength) => {
+    setChartSettings((prev) => ({ ...prev, magnetStrength, magnetEnabled: true }));
+  }, []);
+
   const handleSelectChartType = useCallback((chartType: ChartSettings['chartType']) => {
     setChartSettings((prev) => ({ ...prev, chartType }));
   }, []);
 
-  // Track Ctrl/Cmd key state and apply Magnet toggle only while a drawing tool is active or dragging an anchor handle
+  // Track Ctrl/Cmd key state (keyboard + pointer sync) for temporary Strong Magnet / Magnet bypass
   useEffect(() => {
+    const syncModifier = (held: boolean) => {
+      setCtrlHeld((prev) => (prev === held ? prev : held));
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -136,34 +147,44 @@ export default function App() {
         return;
       }
       if (e.key === 'Control' || e.ctrlKey || e.metaKey) {
-        setCtrlHeld(true);
+        syncModifier(true);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      setCtrlHeld(e.ctrlKey || e.metaKey);
+      syncModifier(e.ctrlKey || e.metaKey);
     };
-    const resetCtrl = () => setCtrlHeld(false);
+    const onPointerSync = (e: PointerEvent) => {
+      syncModifier(e.ctrlKey || e.metaKey);
+    };
+    const resetCtrl = () => syncModifier(false);
     const onVisibility = () => {
-      if (document.hidden) setCtrlHeld(false);
+      if (document.hidden) syncModifier(false);
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointerdown', onPointerSync, true);
+    window.addEventListener('pointermove', onPointerSync, true);
     window.addEventListener('blur', resetCtrl);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointerdown', onPointerSync, true);
+      window.removeEventListener('pointermove', onPointerSync, true);
       window.removeEventListener('blur', resetCtrl);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
+  const baseMagnetMode: MagnetMode = chartSettings.magnetEnabled
+    ? chartSettings.magnetStrength
+    : 'off';
   const canUseCtrlMagnet = drawingToolActive || anchorDragging;
-  const effectiveMagnetEnabled =
-    canUseCtrlMagnet && ctrlHeld
-      ? !chartSettings.magnetEnabled
-      : chartSettings.magnetEnabled;
+  const effectiveMagnetMode: MagnetMode = canUseCtrlMagnet
+    ? resolveCtrlMagnetMode(baseMagnetMode, ctrlHeld)
+    : baseMagnetMode;
+  const effectiveMagnetEnabled = effectiveMagnetMode !== 'off';
 
   const checkServerStatus = useCallback(async (signal?: AbortSignal) => {
     const seq = ++statusCheckSeqRef.current;
@@ -464,6 +485,8 @@ export default function App() {
         onToggleWatchlist={() => setWatchlistOpen((o) => !o)}
         onOpenSettings={() => setSettingsOpen(true)}
         onCaptureSnapshot={() => chartRef.current?.captureSnapshot() ?? Promise.resolve(null)}
+        replayActive={replayActive}
+        onToggleReplay={() => chartRef.current?.toggleReplay()}
         status={status}
         liveActive={liveActive}
       />
@@ -480,11 +503,16 @@ export default function App() {
           showVolume={chartSettings.showVolume}
           showBidAsk={chartSettings.showBidAsk}
           magnetEnabled={effectiveMagnetEnabled}
+          magnetMode={effectiveMagnetMode}
+          baseMagnetMode={baseMagnetMode}
+          magnetStrength={chartSettings.magnetStrength}
           settings={chartSettings}
           onToggleMagnet={toggleMagnet}
+          onSelectMagnetStrength={handleSelectMagnetStrength}
           onDrawingToolActiveChange={setDrawingToolActive}
           onAnchorDragChange={setAnchorDragging}
           onHistoryChange={setDrawingHistory}
+          onReplayActiveChange={setReplayActive}
           loading={loadingCandles}
           loadingHistory={loadingHistory}
           error={error}

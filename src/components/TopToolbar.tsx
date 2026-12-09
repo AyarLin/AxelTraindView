@@ -11,6 +11,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Redo2,
+  Rewind,
   Search,
   Sun,
   Undo2,
@@ -53,6 +54,8 @@ interface TopToolbarProps {
   onToggleWatchlist: () => void;
   onOpenSettings: () => void;
   onCaptureSnapshot?: () => Promise<ChartSnapshotResult | null>;
+  replayActive?: boolean;
+  onToggleReplay?: () => void;
   status: OandaStatusResponse | null;
   liveActive: boolean;
 }
@@ -145,6 +148,8 @@ export function TopToolbar({
   onToggleWatchlist,
   onOpenSettings,
   onCaptureSnapshot,
+  replayActive = false,
+  onToggleReplay,
 }: TopToolbarProps) {
   const [symbolMenuOpen, setSymbolMenuOpen] = useState(false);
   const [symbolSearch, setSymbolSearch] = useState('');
@@ -344,6 +349,35 @@ export function TopToolbar({
     }
   };
 
+  const shrinkPngBlobIfNeeded = async (blob: Blob, maxBytes = 3_800_000): Promise<Blob> => {
+    if (blob.size <= maxBytes) return blob;
+    try {
+      const bitmap = await createImageBitmap(blob);
+      let scale = Math.min(0.85, Math.sqrt(maxBytes / blob.size));
+      let current: Blob = blob;
+      for (let attempt = 0; attempt < 3 && current.size > maxBytes; attempt++) {
+        const w = Math.max(640, Math.round(bitmap.width * scale));
+        const h = Math.max(360, Math.round(bitmap.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) break;
+        ctx.drawImage(bitmap, 0, 0, w, h);
+        const resized = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png')
+        );
+        if (!resized) break;
+        current = resized;
+        scale *= 0.75;
+      }
+      bitmap.close();
+      return current;
+    } catch {
+      return blob;
+    }
+  };
+
   const handleCopySnapshotLink = async () => {
     if (!onCaptureSnapshot || snapshotBusyAction) return;
     setSnapshotBusyAction('link');
@@ -353,10 +387,11 @@ export function TopToolbar({
         showSnapshotToast('Chart is not ready to capture yet.', { isError: true });
         return;
       }
+      const uploadBlob = await shrinkPngBlobIfNeeded(snap.blob);
       const res = await fetch('/api/snapshots', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl: snap.dataUrl }),
+        headers: { 'Content-Type': 'image/png' },
+        body: uploadBlob,
       });
       if (!res.ok) {
         throw new Error('UPLOAD_FAILED');
@@ -364,6 +399,9 @@ export function TopToolbar({
       const payload = (await res.json()) as { url?: string };
       if (!payload.url) throw new Error('NO_URL');
       const fullUrl = new URL(payload.url, window.location.origin).toString();
+      if (payload.url.startsWith('/')) {
+        void fetch(fullUrl).catch(() => {});
+      }
       const copied = await copyTextFallback(fullUrl);
       setSnapshotMenuOpen(false);
       showSnapshotToast(
@@ -660,6 +698,27 @@ export function TopToolbar({
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {onToggleReplay && (
+          <>
+            <HeaderDivider />
+            <button
+              type="button"
+              onClick={onToggleReplay}
+              title={replayActive ? 'Exit Bar Replay' : 'Bar Replay (Backtesting)'}
+              aria-label="Bar Replay"
+              aria-pressed={replayActive}
+              className={`h-7 px-2 rounded-[5px] flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2962FF] ${
+                replayActive
+                  ? 'bg-[#2962FF]/15 text-[#2962FF] dark:bg-[#2962FF]/25 dark:text-[#759DFF]'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-[#B2B5BE] dark:hover:text-[#F0F3FA] dark:hover:bg-[#1E222D]'
+              }`}
+            >
+              <Rewind className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Replay</span>
+            </button>
+          </>
+        )}
       </div>
 
       {/* Right Navigation Cluster */}

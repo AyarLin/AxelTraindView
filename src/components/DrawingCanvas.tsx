@@ -21,7 +21,11 @@ import {
   type TimeframeId,
 } from '../types/forex';
 import { cloneToolStyle, snapScreenPointToAngle } from '../utils/drawingUtils';
-import type { ChartType } from '../types/settings';
+import {
+  resolveCtrlMagnetMode,
+  type ChartType,
+  type MagnetMode,
+} from '../types/settings';
 
 interface DrawingCanvasProps {
   chartApi: ChartCoordinateApi | null;
@@ -42,6 +46,8 @@ interface DrawingCanvasProps {
   lineWidth: number;
   toolStyle?: ToolStylePreset;
   magnetEnabled: boolean;
+  magnetMode?: MagnetMode;
+  baseMagnetMode?: MagnetMode;
   drawingsLocked: boolean;
   chartType?: ChartType;
   chartBgColor?: string;
@@ -78,9 +84,15 @@ export function DrawingCanvas({
   lineWidth,
   toolStyle,
   magnetEnabled,
+  magnetMode,
+  baseMagnetMode,
   drawingsLocked,
   chartType = 'candles',
 }: DrawingCanvasProps) {
+  const effectiveMagnetMode: MagnetMode =
+    magnetMode ?? (magnetEnabled ? 'weak' : 'off');
+  const effectiveBaseMagnetMode: MagnetMode =
+    baseMagnetMode ?? effectiveMagnetMode;
   const resolvedStyle = useMemo<ToolStylePreset>(
     () => toolStyle ?? { color, lineWidth },
     [toolStyle, color, lineWidth]
@@ -222,7 +234,7 @@ export function DrawingCanvas({
     (
       clientX: number,
       clientY: number,
-      applyMagnet = false,
+      mode: MagnetMode = 'off',
       shiftAnchor?: DrawingPoint | null
     ): { point: DrawingPoint; x: number; y: number } | null => {
       if (!chartApi || !containerRef.current) return null;
@@ -246,15 +258,16 @@ export function DrawingCanvas({
       let finalTime = time;
       let finalPrice = price;
 
-      if (applyMagnet && !shiftAnchor && orderedCandles.length > 0) {
+      if (mode !== 'off' && !shiftAnchor && orderedCandles.length > 0) {
         const idx = findNearestCandleIndex(orderedCandles, time);
         const bar = orderedCandles[idx];
         const barX = chartApi.timeToCoordinate(bar.time);
-        if (barX !== null && Math.abs(barX - x) < 28) {
+        const isStrong = mode === 'strong';
+        if (isStrong || (barX !== null && Math.abs(barX - x) < 28)) {
           const candidates =
             chartType === 'line' ? [bar.close] : [bar.open, bar.high, bar.low, bar.close];
           let bestPrice = finalPrice;
-          let bestDist = 24;
+          let bestDist = isStrong ? Number.POSITIVE_INFINITY : 24;
           let snapped = false;
           for (const cand of candidates) {
             const cy = chartApi.priceToCoordinate(cand);
@@ -299,7 +312,11 @@ export function DrawingCanvas({
     if (!brushPoints) return;
 
     const handleMove = (e: MouseEvent) => {
-      const coords = screenToChart(e.clientX, e.clientY, magnetEnabled);
+      const moveMode = resolveCtrlMagnetMode(
+        effectiveBaseMagnetMode,
+        e.ctrlKey || e.metaKey
+      );
+      const coords = screenToChart(e.clientX, e.clientY, moveMode);
       if (!coords) return;
 
       setBrushPoints((prev) => {
@@ -335,7 +352,7 @@ export function DrawingCanvas({
     brushPoints,
     screenToChart,
     chartToScreen,
-    magnetEnabled,
+    effectiveBaseMagnetMode,
     onAddDrawing,
     resolvedStyle,
   ]);
@@ -434,7 +451,11 @@ export function DrawingCanvas({
           : null
         : null;
 
-    const coords = screenToChart(e.clientX, e.clientY, magnetEnabled, shiftAnchor);
+    const eventMagnetMode = resolveCtrlMagnetMode(
+      effectiveBaseMagnetMode,
+      e.ctrlKey || e.metaKey
+    );
+    const coords = screenToChart(e.clientX, e.clientY, eventMagnetMode, shiftAnchor);
     if (!coords) return;
 
     if (
@@ -595,10 +616,14 @@ export function DrawingCanvas({
       shiftKey: e.shiftKey,
     };
 
+    const eventMagnetMode = resolveCtrlMagnetMode(
+      effectiveBaseMagnetMode,
+      e.ctrlKey || e.metaKey
+    );
     const needsPreview =
       draftPoints.length > 0 ||
       (activeTool === 'measure' && measureBox !== null && !measureBox.locked) ||
-      magnetEnabled;
+      eventMagnetMode !== 'off';
     if (!needsPreview) return;
 
     pendingMoveRef.current = lastPointerRef.current;
@@ -616,7 +641,7 @@ export function DrawingCanvas({
             : null
           : null;
 
-      const coords = screenToChart(pos.clientX, pos.clientY, magnetEnabled, shiftAnchor);
+      const coords = screenToChart(pos.clientX, pos.clientY, eventMagnetMode, shiftAnchor);
       if (!coords) return;
       setMouseScreen({ x: coords.x, y: coords.y });
       setMouseChart(coords.point);
@@ -629,7 +654,7 @@ export function DrawingCanvas({
     });
   };
 
-  // Re-evaluate magnet snap indicator immediately when Ctrl toggles magnetEnabled
+  // Re-evaluate magnet snap indicator immediately when Ctrl toggles magnetMode
   useEffect(() => {
     if (activeTool === 'cursor' || !lastPointerRef.current) return;
     const pos = lastPointerRef.current;
@@ -641,11 +666,11 @@ export function DrawingCanvas({
           ? draftPoints[draftPoints.length - 1]
           : null
         : null;
-    const coords = screenToChart(pos.clientX, pos.clientY, magnetEnabled, shiftAnchor);
+    const coords = screenToChart(pos.clientX, pos.clientY, effectiveMagnetMode, shiftAnchor);
     if (!coords) return;
     setMouseScreen({ x: coords.x, y: coords.y });
     setMouseChart(coords.point);
-  }, [magnetEnabled, activeTool, draftPoints, measureBox, screenToChart]);
+  }, [effectiveMagnetMode, activeTool, draftPoints, measureBox, screenToChart]);
 
   const handleCanvasMouseLeave = () => {
     lastPointerRef.current = null;
@@ -708,7 +733,7 @@ export function DrawingCanvas({
     draftPoints.length > 0 ||
     (brushPoints !== null && brushPoints.length > 1) ||
     measureBox !== null ||
-    (magnetEnabled && canvasInteractive && mouseChart !== null);
+    (effectiveMagnetMode !== 'off' && canvasInteractive && mouseChart !== null);
 
   return (
     <div
@@ -1177,20 +1202,22 @@ export function DrawingCanvas({
             })()}
 
           {/* Magnet Snap Indicator */}
-          {magnetEnabled &&
+          {effectiveMagnetMode !== 'off' &&
             activeTool !== 'cursor' &&
             mouseChart &&
             (() => {
               const snapped = chartToScreen(mouseChart);
               if (!snapped) return null;
+              const isStrong = effectiveMagnetMode === 'strong';
               return (
                 <circle
                   cx={snapped.x}
                   cy={snapped.y}
-                  r={4}
-                  fill="none"
+                  r={isStrong ? 4.5 : 4}
+                  fill={isStrong ? '#2962FF' : 'none'}
+                  fillOpacity={isStrong ? 0.28 : 0}
                   stroke="#2962FF"
-                  strokeWidth={1.5}
+                  strokeWidth={isStrong ? 1.75 : 1.5}
                   className="pointer-events-none"
                 />
               );

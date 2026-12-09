@@ -1,6 +1,7 @@
 import {
   ArrowUpRight,
   Brush,
+  Check,
   ChevronRight,
   Crosshair,
   Eye,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { DrawingToolType } from '../types/drawings';
+import type { MagnetMode, MagnetStrength } from '../types/settings';
 
 interface DrawingToolbarProps {
   activeTool: DrawingToolType;
@@ -30,7 +32,10 @@ interface DrawingToolbarProps {
   favoriteTools: DrawingToolType[];
   onToggleFavoriteTool: (tool: DrawingToolType) => void;
   magnetEnabled: boolean;
+  magnetMode?: MagnetMode;
+  magnetStrength?: MagnetStrength;
   onToggleMagnet: () => void;
+  onSelectMagnetStrength?: (strength: MagnetStrength) => void;
   stayInDrawingMode: boolean;
   onToggleStayInDrawingMode: () => void;
   drawingsLocked: boolean;
@@ -51,13 +56,54 @@ interface DrawingToolbarProps {
   drawingCount: number;
 }
 
-type GroupMenu = 'lines' | 'fib' | 'shapes' | 'annotations' | 'positions' | null;
+type GroupMenu = 'lines' | 'fib' | 'shapes' | 'annotations' | 'positions' | 'magnet' | null;
 
 interface ToolOption {
   id: DrawingToolType;
   label: string;
   shortcut?: string;
   icon: React.ComponentType<{ className?: string }>;
+}
+
+function WeakMagnetSvg({ className = 'w-[25px] h-[25px]' }: { className?: string }) {
+  return (
+    <svg
+      width="25"
+      height="25"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M6 15v-5a6 6 0 0 1 12 0v5" />
+      <path d="M6 15h3v4H6z" />
+      <path d="M15 15h3v4h-3z" />
+    </svg>
+  );
+}
+
+function StrongMagnetSvg({ className = 'w-[25px] h-[25px]' }: { className?: string }) {
+  return (
+    <svg
+      width="25"
+      height="25"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M6 14.5v-5a6 6 0 0 1 12 0v5" />
+      <path d="M6 14.5h3v4H6z" fill="currentColor" />
+      <path d="M15 14.5h3v4h-3z" fill="currentColor" />
+      <path d="M12.6 12.2l-1.9 2.7h1.7l-.7 2.6 2.2-2.9h-1.7z" fill="currentColor" stroke="none" />
+    </svg>
+  );
 }
 
 function TrendlineSvg({ className = 'w-[18px] h-[18px]' }: { className?: string }) {
@@ -255,7 +301,10 @@ export function DrawingToolbar({
   favoriteTools,
   onToggleFavoriteTool,
   magnetEnabled,
+  magnetMode,
+  magnetStrength = 'weak',
   onToggleMagnet,
+  onSelectMagnetStrength,
   stayInDrawingMode,
   onToggleStayInDrawingMode,
   drawingsLocked,
@@ -651,31 +700,61 @@ export function DrawingToolbar({
 
         <div className="w-5 h-px bg-slate-200 dark:bg-[#1E2634] my-1" />
 
-        {/* 10. Magnet Mode */}
-        <button
-          type="button"
-          onClick={onToggleMagnet}
-          title={magnetEnabled ? 'Weak Magnet On (Snap to OHLC)' : 'Magnet Off'}
-          aria-label="Magnet mode"
-          aria-pressed={magnetEnabled}
-          className={`${btnBase} ${magnetEnabled ? btnActive : btnInactive}`}
-        >
-          <svg
-            width="25"
-            height="25"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="w-[25px] h-[25px]"
-          >
-            <path d="M6 15v-5a6 6 0 0 1 12 0v5" />
-            <path d="M6 15h3v4H6z" />
-            <path d="M15 15h3v4h-3z" />
-          </svg>
-        </button>
+        {/* 10. Magnet Mode (Weak / Strong) */}
+        {(() => {
+          const effectiveMode: MagnetMode =
+            magnetMode ?? (magnetEnabled ? magnetStrength : 'off');
+          const showStrongIcon =
+            effectiveMode === 'strong' ||
+            (effectiveMode === 'off' && magnetStrength === 'strong');
+          const title =
+            effectiveMode === 'strong'
+              ? 'Strong Magnet On (Always snap to OHLC)'
+              : effectiveMode === 'weak'
+                ? 'Weak Magnet On (Snap near OHLC)'
+                : 'Magnet Off (Hold Ctrl for Strong Magnet)';
+
+          return (
+            <div className="relative flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleMagnet();
+                  setOpenMenu(null);
+                }}
+                onContextMenu={(e) => {
+                  if (!onSelectMagnetStrength) return;
+                  e.preventDefault();
+                  toggleMenu('magnet', e.currentTarget);
+                }}
+                title={title}
+                aria-label="Magnet mode"
+                aria-pressed={effectiveMode !== 'off'}
+                className={`${btnBase} ${effectiveMode !== 'off' ? btnActive : btnInactive}`}
+              >
+                {showStrongIcon ? (
+                  <StrongMagnetSvg className="w-[25px] h-[25px]" />
+                ) : (
+                  <WeakMagnetSvg className="w-[25px] h-[25px]" />
+                )}
+                {onSelectMagnetStrength && (
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleMenu('magnet', e.currentTarget.parentElement);
+                    }}
+                    aria-label="Magnet strength options"
+                    className="absolute right-0 bottom-0 p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <ChevronRight className="w-2.5 h-2.5 rotate-45" />
+                  </span>
+                )}
+              </button>
+            </div>
+          );
+        })()}
 
         {/* 11. Stay in Drawing Mode */}
         <button
@@ -843,6 +922,54 @@ export function DrawingToolbar({
                   <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-amber-400 dark:fill-white' : ''}`} />
                 </button>
               </div>
+            );
+          })}
+        </div>
+      )}
+      {openMenu === 'magnet' && menuPos && onSelectMagnetStrength && (
+        <div
+          style={{ top: menuPos.top, left: menuPos.left }}
+          className="fixed z-50 w-52 py-1.5 bg-white dark:bg-[#1E222D] border border-slate-200 dark:border-[#2A2E39] rounded-md shadow-2xl"
+        >
+          <div className="px-3 pt-1 pb-1.5 text-[10px] font-medium tracking-wider uppercase text-slate-400 dark:text-[#787B86] select-none">
+            MAGNET
+          </div>
+          {(
+            [
+              {
+                id: 'weak' as const,
+                label: 'Weak Magnet',
+                icon: WeakMagnetSvg,
+              },
+              {
+                id: 'strong' as const,
+                label: 'Strong Magnet',
+                icon: StrongMagnetSvg,
+              },
+            ] as const
+          ).map((opt) => {
+            const Icon = opt.icon;
+            const selected = magnetStrength === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  onSelectMagnetStrength(opt.id);
+                  setOpenMenu(null);
+                }}
+                className={`w-full flex items-center justify-between px-3 py-1.5 text-[13px] text-left transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-[#2962FF]/15 text-[#2962FF] dark:text-[#E6ECF5] font-medium'
+                    : 'text-slate-700 dark:text-[#D1D4DC] hover:bg-slate-100 dark:hover:bg-[#2A2E39]'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Icon className="w-[18px] h-[18px] shrink-0 text-slate-500 dark:text-[#B2B5BE]" />
+                  <span>{opt.label}</span>
+                </span>
+                {selected && <Check className="w-3.5 h-3.5 text-[#2962FF] shrink-0" />}
+              </button>
             );
           })}
         </div>

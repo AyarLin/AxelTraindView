@@ -3,6 +3,16 @@ export type GridMode = 'none' | 'both' | 'vertical' | 'horizontal';
 export type CrosshairLineStyle = 'dashed' | 'solid' | 'dotted';
 export type ChartTimezone = 'UTC' | 'local';
 export type ChartBackgroundMode = 'auto' | 'solid' | 'gradient';
+export type MagnetStrength = 'weak' | 'strong';
+export type MagnetMode = 'off' | MagnetStrength;
+
+export function resolveCtrlMagnetMode(
+  baseMode: MagnetMode,
+  ctrlOrMetaHeld: boolean
+): MagnetMode {
+  if (!ctrlOrMetaHeld) return baseMode;
+  return baseMode === 'off' ? 'strong' : 'off';
+}
 
 export interface ChartSettings {
   // Symbol / Chart Type & Candles
@@ -51,6 +61,7 @@ export interface ChartSettings {
   bidLineColor: string;
   askLineColor: string;
   magnetEnabled: boolean;
+  magnetStrength: MagnetStrength;
 }
 
 export const DEFAULT_CHART_SETTINGS: ChartSettings = {
@@ -95,6 +106,7 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
   bidLineColor: '#F23645',
   askLineColor: '#2962FF',
   magnetEnabled: false,
+  magnetStrength: 'weak',
 };
 
 function parseHexLuminance(hex: string): number {

@@ -5,6 +5,7 @@ import {
   type ChartCoordinateApi,
   type HoveredCandleInfo,
 } from '../chart/CustomChartCanvas';
+import { findNearestCandleIndex } from '../chart/chartMath';
 import {
   isDrawableTool,
   isDrawingVisibleOnTimeframe,
@@ -19,6 +20,8 @@ import {
   resolveChartBackground,
   type ChartSettings,
   type ChartTimezone,
+  type MagnetMode,
+  type MagnetStrength,
 } from '../types/settings';
 import {
   INSTRUMENTS,
@@ -50,6 +53,11 @@ import {
   formatUtcTime,
   formatVolume,
 } from '../utils/formatters';
+import {
+  BarReplayControls,
+  type ReplayMode,
+  type ReplaySpeed,
+} from './BarReplayControls';
 import { DrawingCanvas } from './DrawingCanvas';
 import { DrawingSettingsModal } from './DrawingSettingsModal';
 import { DrawingToolbar } from './DrawingToolbar';
@@ -68,6 +76,7 @@ export interface ForexChartHandle {
   undo: () => void;
   redo: () => void;
   captureSnapshot: () => Promise<ChartSnapshotResult | null>;
+  toggleReplay: () => void;
 }
 
 function UtcClockBadge({ timezone }: { timezone: ChartTimezone }) {
@@ -175,11 +184,16 @@ interface ForexChartProps {
   showVolume: boolean;
   showBidAsk: boolean;
   magnetEnabled: boolean;
+  magnetMode?: MagnetMode;
+  baseMagnetMode?: MagnetMode;
+  magnetStrength?: MagnetStrength;
   settings?: ChartSettings;
   onToggleMagnet: () => void;
+  onSelectMagnetStrength?: (strength: MagnetStrength) => void;
   onDrawingToolActiveChange?: (active: boolean) => void;
   onAnchorDragChange?: (dragging: boolean) => void;
   onHistoryChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
+  onReplayActiveChange?: (active: boolean) => void;
   loading: boolean;
   loadingHistory?: boolean;
   error: string | null;
@@ -199,11 +213,16 @@ export function ForexChart({
   showVolume,
   showBidAsk,
   magnetEnabled,
+  magnetMode,
+  baseMagnetMode,
+  magnetStrength = 'weak',
   settings = DEFAULT_CHART_SETTINGS,
   onToggleMagnet,
+  onSelectMagnetStrength,
   onDrawingToolActiveChange,
   onAnchorDragChange,
   onHistoryChange,
+  onReplayActiveChange,
   loading,
   loadingHistory = false,
   error,
@@ -216,6 +235,17 @@ export function ForexChart({
   const chartViewportRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreHistoryRef = useRef(onLoadMoreHistory);
   onLoadMoreHistoryRef.current = onLoadMoreHistory;
+
+  const [replayMode, setReplayMode] = useState<ReplayMode>('off');
+  const [replayEndEpoch, setReplayEndEpoch] = useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(1);
+  const [replayHover, setReplayHover] = useState<{
+    x: number;
+    time: number;
+    barIndex: number;
+  } | null>(null);
+  const replayPickReturnModeRef = useRef<'off' | 'active'>('off');
 
   const setChartRef = useCallback((instance: ChartCoordinateApi | null) => {
     chartApiRef.current = instance;
@@ -271,7 +301,7 @@ export function ForexChart({
     [timeframe]
   );
 
-  // Switch drawings only when instrument changes (synced across all timeframes!)
+  // Switch drawings and exit Replay when instrument changes
   useEffect(() => {
     const loaded = loadInstrumentDrawings(instrument);
     setDrawings(loaded);
@@ -281,7 +311,39 @@ export function ForexChart({
     setSelectedDrawingIds([]);
     setEditingDrawingId(null);
     setActiveTool('cursor');
+    setReplayMode('off');
+    setReplayEndEpoch(null);
+    setReplayPlaying(false);
+    setReplayHover(null);
   }, [instrument]);
+
+  useEffect(() => {
+    onReplayActiveChange?.(replayMode !== 'off');
+  }, [replayMode, onReplayActiveChange]);
+
+  const replayIndex = useMemo(() => {
+    if (replayMode !== 'active' || replayEndEpoch === null || candles.length === 0) {
+      return candles.length - 1;
+    }
+    let idx = 0;
+    for (let i = 0; i < candles.length; i++) {
+      if (candles[i].time + tfSeconds <= replayEndEpoch) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    return Math.max(0, Math.min(candles.length - 1, idx));
+  }, [candles, replayEndEpoch, replayMode, tfSeconds]);
+
+  const displayedCandles = useMemo(() => {
+    if (replayMode === 'active' && candles.length > 0) {
+      return candles.slice(0, replayIndex + 1);
+    }
+    return candles;
+  }, [candles, replayIndex, replayMode]);
+
+  const effectiveShowBidAsk = replayMode === 'active' ? false : showBidAsk;
 
   useEffect(() => {
     saveInstrumentDrawings(instrument, drawings);
@@ -587,10 +649,235 @@ export function ForexChart({
     setSelectedDrawingIds([]);
   }, []);
 
+  const handleStepForward = useCallback(() => {
+    if (replayMode !== 'active' || candles.length === 0) return;
+    if (replayIndex >= candles.length - 1) {
+      setReplayPlaying(false);
+      return;
+    }
+    const nextIdx = replayIndex + 1;
+    setReplayEndEpoch(candles[nextIdx].time + tfSeconds);
+    if (nextIdx >= candles.length - 1) {
+      setReplayPlaying(false);
+    }
+  }, [candles, replayIndex, replayMode, tfSeconds]);
+
+  const handleStepBackward = useCallback(() => {
+    if (replayMode !== 'active' || candles.length === 0) return;
+    setReplayPlaying(false);
+    const prevIdx = Math.max(0, replayIndex - 1);
+    setReplayEndEpoch(candles[prevIdx].time + tfSeconds);
+  }, [candles, replayIndex, replayMode, tfSeconds]);
+
+  const handleToggleReplay = useCallback(() => {
+    if (replayMode === 'off') {
+      if (candles.length < 2) return;
+      replayPickReturnModeRef.current = 'off';
+      setActiveTool('cursor');
+      setSelectedDrawingIds([]);
+      setReplayPlaying(false);
+      setReplayHover(null);
+      setReplayMode('picking');
+    } else {
+      setReplayMode('off');
+      setReplayEndEpoch(null);
+      setReplayPlaying(false);
+      setReplayHover(null);
+    }
+  }, [candles.length, replayMode]);
+
+  const handleStartReplayPicking = useCallback(() => {
+    replayPickReturnModeRef.current = replayMode === 'active' ? 'active' : 'off';
+    setActiveTool('cursor');
+    setSelectedDrawingIds([]);
+    setReplayPlaying(false);
+    setReplayHover(null);
+    setReplayMode('picking');
+  }, [replayMode]);
+
+  const handleCancelReplayPicking = useCallback(() => {
+    setReplayHover(null);
+    if (replayPickReturnModeRef.current === 'active' && replayEndEpoch !== null) {
+      setReplayMode('active');
+    } else {
+      setReplayMode('off');
+      setReplayEndEpoch(null);
+    }
+  }, [replayEndEpoch]);
+
+  const handleExitReplay = useCallback(() => {
+    setReplayMode('off');
+    setReplayEndEpoch(null);
+    setReplayPlaying(false);
+    setReplayHover(null);
+  }, []);
+
+  // Playback auto-step loop during active Bar Replay
+  useEffect(() => {
+    if (replayMode !== 'active' || !replayPlaying || candles.length === 0) return;
+    if (replayIndex >= candles.length - 1) {
+      setReplayPlaying(false);
+      return;
+    }
+    const intervalMs = Math.max(80, Math.round(1000 / replaySpeed));
+    const id = window.setInterval(() => {
+      setReplayEndEpoch((prevEpoch) => {
+        if (prevEpoch === null || candles.length === 0) return prevEpoch;
+        let cur = 0;
+        for (let i = 0; i < candles.length; i++) {
+          if (candles[i].time + tfSeconds <= prevEpoch) cur = i;
+          else break;
+        }
+        const nextIdx = cur + 1;
+        if (nextIdx >= candles.length - 1) {
+          setReplayPlaying(false);
+          return candles[candles.length - 1].time + tfSeconds;
+        }
+        return candles[nextIdx].time + tfSeconds;
+      });
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [candles, replayIndex, replayMode, replayPlaying, replaySpeed, tfSeconds]);
+
+  // Cut-point hover & click listener when picking a Bar Replay start bar
+  useEffect(() => {
+    if (replayMode !== 'picking') {
+      setReplayHover(null);
+      return;
+    }
+    const container = chartViewportRef.current;
+    if (!container || candles.length === 0) return;
+
+    let downPos: { x: number; y: number; inPlot: boolean } | null = null;
+
+    const resolveBarAtClientX = (clientX: number, clientY: number) => {
+      const api = chartApiRef.current;
+      if (!api) return null;
+      const rect = container.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const plotW = rect.width - 74;
+      const plotH = rect.height - 26;
+      if (x < 0 || x > plotW || y < 0 || y > plotH) return null;
+      const t = api.coordinateToTime(x);
+      if (t === null) return null;
+      const idx = findNearestCandleIndex(candles, t);
+      const bar = candles[idx];
+      if (!bar) return null;
+      const snapX = api.timeToCoordinate(bar.time) ?? x;
+      return { x: snapX, time: bar.time, barIndex: idx };
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[role="region"], button')) {
+        setReplayHover(null);
+        return;
+      }
+      const hit = resolveBarAtClientX(e.clientX, e.clientY);
+      setReplayHover(hit);
+    };
+
+    const onPointerLeave = () => {
+      setReplayHover(null);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) {
+        downPos = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[role="region"], button')) {
+        downPos = null;
+        return;
+      }
+      const rect = container.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const inPlot = x >= 0 && x <= rect.width - 74 && y >= 0 && y <= rect.height - 26;
+      downPos = { x: e.clientX, y: e.clientY, inPlot };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (!downPos || !downPos.inPlot || e.button !== 0) {
+        downPos = null;
+        return;
+      }
+      const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+      downPos = null;
+      if (dist >= 5) return;
+
+      const hit = resolveBarAtClientX(e.clientX, e.clientY);
+      if (!hit) return;
+      const bar = candles[hit.barIndex];
+      if (!bar) return;
+
+      setReplayEndEpoch(bar.time + tfSeconds);
+      setReplayPlaying(false);
+      setReplayHover(null);
+      setReplayMode('active');
+    };
+
+    container.addEventListener('pointermove', onPointerMove);
+    container.addEventListener('pointerleave', onPointerLeave);
+    container.addEventListener('pointerdown', onPointerDown);
+    container.addEventListener('pointerup', onPointerUp);
+    return () => {
+      container.removeEventListener('pointermove', onPointerMove);
+      container.removeEventListener('pointerleave', onPointerLeave);
+      container.removeEventListener('pointerdown', onPointerDown);
+      container.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [candles, replayMode, tfSeconds]);
+
+  // Keyboard shortcuts during Bar Replay (Space play/pause, Shift+Left/Right step, Esc cancel pick)
+  useEffect(() => {
+    if (replayMode === 'off') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (replayMode === 'picking' && e.key === 'Escape') {
+        e.preventDefault();
+        handleCancelReplayPicking();
+        return;
+      }
+      if (replayMode === 'active') {
+        if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          if (replayIndex < candles.length - 1 || replayPlaying) {
+            setReplayPlaying((p) => !p);
+          }
+        } else if (e.shiftKey && e.key === 'ArrowRight') {
+          e.preventDefault();
+          handleStepForward();
+        } else if (e.shiftKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleStepBackward();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    candles.length,
+    handleCancelReplayPicking,
+    handleStepBackward,
+    handleStepForward,
+    replayIndex,
+    replayMode,
+    replayPlaying,
+  ]);
+
   const handleApplyDateRange = (preset: '1D' | '5D' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'All') => {
-    if (!chartApiRef.current || candles.length === 0) return;
-    const firstTime = candles[0].time;
-    const lastTime = candles[candles.length - 1].time;
+    if (!chartApiRef.current || displayedCandles.length === 0) return;
+    const firstTime = displayedCandles[0].time;
+    const lastTime = displayedCandles[displayedCandles.length - 1].time;
 
     if (preset === 'All') {
       chartApiRef.current.setVisibleTimeRange(firstTime, lastTime);
@@ -672,7 +959,7 @@ export function ForexChart({
       cursorX += ctx.measureText('OANDA').width + 16;
     }
 
-    const latestBar = candles[candles.length - 1] ?? null;
+    const latestBar = displayedCandles[displayedCandles.length - 1] ?? null;
     if (latestBar && (settings.showLegendOhlcv || settings.showLegendBarChange)) {
       const delta = latestBar.close - latestBar.open;
       const deltaPct =
@@ -724,7 +1011,7 @@ export function ForexChart({
     const filename = `${spec.symbol.replace('/', '')}_${timeframe}_${stamp}.png`;
 
     return { blob, dataUrl, filename };
-  }, [candles, chartBg.isDarkSurface, settings, spec, timeframe]);
+  }, [chartBg.isDarkSurface, displayedCandles, settings, spec, timeframe]);
 
   useImperativeHandle(
     ref,
@@ -733,8 +1020,9 @@ export function ForexChart({
       undo: handleUndo,
       redo: handleRedo,
       captureSnapshot: handleCaptureSnapshot,
+      toggleReplay: handleToggleReplay,
     }),
-    [handleResetZoom, handleUndo, handleRedo, handleCaptureSnapshot]
+    [handleResetZoom, handleUndo, handleRedo, handleCaptureSnapshot, handleToggleReplay]
   );
 
   return (
@@ -746,7 +1034,10 @@ export function ForexChart({
         favoriteTools={favoriteTools}
         onToggleFavoriteTool={handleToggleFavoriteTool}
         magnetEnabled={magnetEnabled}
+        magnetMode={magnetMode}
+        magnetStrength={magnetStrength}
         onToggleMagnet={onToggleMagnet}
+        onSelectMagnetStrength={onSelectMagnetStrength}
         stayInDrawingMode={stayInDrawingMode}
         onToggleStayInDrawingMode={() => setStayInDrawingMode((v) => !v)}
         drawingsLocked={drawingsLocked}
@@ -881,7 +1172,7 @@ export function ForexChart({
             )}
 
             <OhlcvBarValues
-              latestCandle={candles[candles.length - 1] ?? null}
+              latestCandle={displayedCandles[displayedCandles.length - 1] ?? null}
               decimals={spec.decimals}
               showOhlcv={settings.showLegendOhlcv}
               showBarChange={settings.showLegendBarChange}
@@ -892,7 +1183,7 @@ export function ForexChart({
               hoverListenerRef={hoverListenerRef}
             />
 
-            {settings.showLegendBidAsk && quote && quote.instrument === instrument && (
+            {effectiveShowBidAsk && settings.showLegendBidAsk && quote && quote.instrument === instrument && (
               <div
                 className={`hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums ${
                   chartBg.isDarkSurface ? 'text-[#8693A6]' : 'text-slate-500'
@@ -925,12 +1216,14 @@ export function ForexChart({
             ref={setChartRef}
             instrument={instrument}
             timeframe={timeframe}
-            candles={candles}
+            candles={displayedCandles}
             quote={quote}
             theme={theme}
             showVolume={showVolume}
-            showBidAsk={showBidAsk}
+            showBidAsk={effectiveShowBidAsk}
             magnetEnabled={magnetEnabled}
+            magnetMode={magnetMode}
+            baseMagnetMode={baseMagnetMode}
             settings={settings}
             drawings={visibleDrawings}
             selectedDrawingId={selectedDrawingId}
@@ -938,6 +1231,7 @@ export function ForexChart({
             activeTool={activeTool}
             drawingsHidden={drawingsHidden}
             drawingsLocked={drawingsLocked}
+            replayPicking={replayMode === 'picking'}
             onPlotClick={handlePlotClick}
             onSelectDrawing={setSelectedDrawingId}
             onSelectDrawings={setSelectedDrawingIds}
@@ -950,6 +1244,44 @@ export function ForexChart({
             onNeedMoreHistory={onLoadMoreHistory}
           />
 
+          {/* Bar Replay Cut-Point Preview Overlay */}
+          {replayMode === 'picking' && replayHover && (
+            <div className="pointer-events-none absolute top-0 left-0 right-[74px] bottom-[26px] z-10 overflow-hidden">
+              <div
+                className="absolute top-0 bottom-0 right-0 bg-[#2962FF]/10"
+                style={{ left: Math.max(0, replayHover.x) }}
+              />
+              <div
+                className="absolute top-0 bottom-0 w-0 border-l-[1.5px] border-dashed border-[#2962FF]"
+                style={{ left: Math.max(0, replayHover.x) }}
+              />
+              <div
+                className="absolute bottom-2 -translate-x-1/2 px-2 py-0.5 rounded bg-[#2962FF] text-white text-[10px] font-mono tabular-nums whitespace-nowrap shadow"
+                style={{ left: Math.max(46, replayHover.x) }}
+              >
+                {formatUtcTime(replayHover.time, settings.timezone)}
+              </div>
+            </div>
+          )}
+
+          {/* Floating Bar Replay Controls */}
+          <BarReplayControls
+            mode={replayMode}
+            isPlaying={replayPlaying}
+            speed={replaySpeed}
+            currentIndex={replayIndex}
+            totalBars={candles.length}
+            currentBarTime={displayedCandles[displayedCandles.length - 1]?.time ?? null}
+            timezone={settings.timezone}
+            onStartPicking={handleStartReplayPicking}
+            onCancelPicking={handleCancelReplayPicking}
+            onTogglePlay={() => setReplayPlaying((p) => !p)}
+            onStepBackward={handleStepBackward}
+            onStepForward={handleStepForward}
+            onChangeSpeed={setReplaySpeed}
+            onExitReplay={handleExitReplay}
+          />
+
           {/* Draggable Favorites Floating Quick Toolbar */}
           <FavoritesToolbar
             visible={favoritesBarVisible}
@@ -959,7 +1291,7 @@ export function ForexChart({
           />
 
           {/* Selected Drawing Contextual Floating Toolbar */}
-          {activeTool === 'cursor' && (
+          {activeTool === 'cursor' && replayMode !== 'picking' && (
             <SelectedDrawingBar
               items={selectedItems}
               onUpdate={handleUpdateDrawingsPatchBatch}
@@ -974,7 +1306,7 @@ export function ForexChart({
             chartApi={chartApi}
             instrument={instrument}
             timeframe={timeframe}
-            candles={candles}
+            candles={displayedCandles}
             theme={chartBg.isDarkSurface ? 'dark' : 'light'}
             chartBgColor={chartBg.primaryColor}
             activeTool={activeTool}
@@ -990,6 +1322,8 @@ export function ForexChart({
             lineWidth={activeToolStyle?.lineWidth ?? DEFAULT_TOOL_STYLE.lineWidth}
             toolStyle={activeToolStyle ?? DEFAULT_TOOL_STYLE}
             magnetEnabled={magnetEnabled}
+            magnetMode={magnetMode}
+            baseMagnetMode={baseMagnetMode}
             drawingsLocked={drawingsLocked}
             chartType={settings.chartType}
           />

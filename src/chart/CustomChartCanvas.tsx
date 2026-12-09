@@ -38,9 +38,11 @@ import {
 import {
   DEFAULT_CHART_SETTINGS,
   resolveChartBackground,
+  resolveCtrlMagnetMode,
   type ChartSettings,
   type ChartType,
   type CrosshairLineStyle,
+  type MagnetMode,
 } from '../types/settings';
 import { DrawingsPrimitive } from './DrawingsPrimitive';
 import {
@@ -141,6 +143,8 @@ interface CustomChartCanvasProps {
   showVolume: boolean;
   showBidAsk: boolean;
   magnetEnabled: boolean;
+  magnetMode?: MagnetMode;
+  baseMagnetMode?: MagnetMode;
   settings?: ChartSettings;
   drawings?: DrawingItem[];
   selectedDrawingId?: string | null;
@@ -148,6 +152,7 @@ interface CustomChartCanvasProps {
   activeTool?: DrawingToolType;
   drawingsHidden?: boolean;
   drawingsLocked?: boolean;
+  replayPicking?: boolean;
   onPlotClick?: () => void;
   onSelectDrawing?: (id: string | null) => void;
   onSelectDrawings?: (ids: string[]) => void;
@@ -294,6 +299,8 @@ export function CustomChartCanvas({
   showVolume,
   showBidAsk,
   magnetEnabled,
+  magnetMode,
+  baseMagnetMode,
   settings = DEFAULT_CHART_SETTINGS,
   drawings = EMPTY_DRAWINGS,
   selectedDrawingId = null,
@@ -301,6 +308,7 @@ export function CustomChartCanvas({
   activeTool = 'cursor',
   drawingsHidden = false,
   drawingsLocked = false,
+  replayPicking = false,
   onPlotClick,
   onSelectDrawing,
   onSelectDrawings,
@@ -355,6 +363,11 @@ export function CustomChartCanvas({
   const candlesRef = useRef<CandleBar[]>(orderedCandles);
   candlesRef.current = orderedCandles;
 
+  const effectiveMagnetMode: MagnetMode =
+    magnetMode ?? (magnetEnabled ? 'weak' : 'off');
+  const effectiveBaseMagnetMode: MagnetMode =
+    baseMagnetMode ?? effectiveMagnetMode;
+
   const propsRef = useRef({
     instrument,
     timeframe,
@@ -362,6 +375,8 @@ export function CustomChartCanvas({
     showVolume,
     showBidAsk,
     magnetEnabled,
+    magnetMode: effectiveMagnetMode,
+    baseMagnetMode: effectiveBaseMagnetMode,
     settings,
     drawings,
     selectedDrawingId,
@@ -369,6 +384,7 @@ export function CustomChartCanvas({
     activeTool,
     drawingsHidden,
     drawingsLocked,
+    replayPicking,
     spec,
     tfSeconds,
     onPlotClick,
@@ -389,6 +405,8 @@ export function CustomChartCanvas({
     showVolume,
     showBidAsk,
     magnetEnabled,
+    magnetMode: effectiveMagnetMode,
+    baseMagnetMode: effectiveBaseMagnetMode,
     settings,
     drawings,
     selectedDrawingId,
@@ -396,6 +414,7 @@ export function CustomChartCanvas({
     activeTool,
     drawingsHidden,
     drawingsLocked,
+    replayPicking,
     spec,
     tfSeconds,
     onPlotClick,
@@ -533,7 +552,7 @@ export function CustomChartCanvas({
   }, []);
 
   const plotXYToChartPoint = useCallback(
-    (x: number, y: number, applyMagnet: boolean): DrawingPoint | null => {
+    (x: number, y: number, mode: MagnetMode): DrawingPoint | null => {
       const chart = chartRef.current;
       const series = getMainSeries();
       const list = candlesRef.current;
@@ -550,19 +569,20 @@ export function CustomChartCanvas({
       let finalTime = time;
       let price = Number(rawPrice);
 
-      if (applyMagnet) {
+      if (mode !== 'off') {
         const idx = findNearestCandleIndex(list, time);
         const bar = list[idx];
         const barLogical = timeToLogical(list, bar.time, renderedTfSecondsRef.current);
         if (barLogical !== null) {
           const barX = exactLogicalToCoordinate(timeScale, barLogical);
-          if (barX !== null && Math.abs(barX - x) < 28) {
+          const isStrong = mode === 'strong';
+          if (isStrong || (barX !== null && Math.abs(barX - x) < 28)) {
             const candidates =
               propsRef.current.settings.chartType === 'line'
                 ? [bar.close]
                 : [bar.open, bar.high, bar.low, bar.close];
             let bestPrice = price;
-            let bestDist = 24;
+            let bestDist = isStrong ? Number.POSITIVE_INFINITY : 24;
             let snapped = false;
             for (const cand of candidates) {
               const cy = series.priceToCoordinate(cand);
@@ -644,7 +664,8 @@ export function CustomChartCanvas({
         },
       },
       crosshair: {
-        mode: init.magnetEnabled ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+        mode:
+          init.magnetMode === 'strong' ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
         vertLine: {
           color: hexToRgba(init.settings.crosshairColor, isDark ? 0.65 : 0.72),
           width: 1,
@@ -1006,7 +1027,10 @@ export function CustomChartCanvas({
   useEffect(() => {
     chartRef.current?.applyOptions({
       crosshair: {
-        mode: magnetEnabled ? CrosshairMode.MagnetOHLC : CrosshairMode.Normal,
+        mode:
+          effectiveMagnetMode === 'strong'
+            ? CrosshairMode.MagnetOHLC
+            : CrosshairMode.Normal,
       },
     });
     const drag = drawingDragRef.current;
@@ -1017,7 +1041,7 @@ export function CustomChartCanvas({
       (drag.kind === 'handle' || drag.fromAnchorHandle) &&
       !pointer.shiftKey
     ) {
-      const pt = plotXYToChartPoint(pointer.x, pointer.y, magnetEnabled);
+      const pt = plotXYToChartPoint(pointer.x, pointer.y, effectiveMagnetMode);
       if (pt) {
         if (drag.kind === 'handle') {
           drag.currentPoints = applyHandlePointDrag(
@@ -1045,7 +1069,7 @@ export function CustomChartCanvas({
         });
       }
     }
-  }, [coordinateToExactLogical, magnetEnabled, plotXYToChartPoint]);
+  }, [coordinateToExactLogical, effectiveMagnetMode, plotXYToChartPoint]);
 
   // Re-color volume bars smoothly if user customizes volume colors in Settings
   useEffect(() => {
@@ -1432,7 +1456,17 @@ export function CustomChartCanvas({
         to: savedHistoryRange.to + prependedCount,
       });
     } else if (shouldPreserveRangeOnReset && savedHistoryRange) {
-      chart.timeScale().setVisibleLogicalRange(savedHistoryRange);
+      if (savedHistoryRange.from >= len - 2 || savedHistoryRange.to <= 2) {
+        const span = Math.max(20, savedHistoryRange.to - savedHistoryRange.from);
+        const rightMargin = propsRef.current.settings.rightMarginBars;
+        const to = len - 1 + rightMargin;
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(-10, to - span),
+          to,
+        });
+      } else {
+        chart.timeScale().setVisibleLogicalRange(savedHistoryRange);
+      }
     }
 
     notifyViewportListeners();
@@ -1653,7 +1687,13 @@ export function CustomChartCanvas({
     };
 
     const onPointerDownCapture = (e: PointerEvent) => {
-      if (e.button !== 0 || propsRef.current.activeTool !== 'cursor') return;
+      if (
+        e.button !== 0 ||
+        propsRef.current.activeTool !== 'cursor' ||
+        propsRef.current.replayPicking
+      ) {
+        return;
+      }
       const chart = chartRef.current;
       if (!chart) return;
 
@@ -1965,12 +2005,12 @@ export function CustomChartCanvas({
 
         lastDragPointerRef.current = { x, y, shiftKey: e.shiftKey };
 
+        const dragMagnetMode: MagnetMode = e.shiftKey
+          ? 'off'
+          : resolveCtrlMagnetMode(propsRef.current.baseMagnetMode, e.ctrlKey || e.metaKey);
+
         if (drag.kind === 'handle') {
-          const pt = plotXYToChartPoint(
-            x,
-            y,
-            !e.shiftKey && propsRef.current.magnetEnabled
-          );
+          const pt = plotXYToChartPoint(x, y, dragMagnetMode);
           if (!pt) return;
           drag.currentPoints = applyHandlePointDrag(
             drag.type,
@@ -1981,18 +2021,16 @@ export function CustomChartCanvas({
         } else {
           const list = candlesRef.current;
           const tf = renderedTfSecondsRef.current;
-          const applyMoveMagnet =
-            Boolean(drag.fromAnchorHandle) &&
-            !e.shiftKey &&
-            propsRef.current.magnetEnabled;
+          const applyMoveMagnetMode: MagnetMode =
+            drag.fromAnchorHandle ? dragMagnetMode : 'off';
 
           let currLogical = coordinateToExactLogical(x);
           const rawPrice = getMainSeries()?.coordinateToPrice(y);
           if (currLogical === null || rawPrice === null || rawPrice === undefined) return;
           let currPrice = Number(rawPrice);
 
-          if (applyMoveMagnet) {
-            const snappedPt = plotXYToChartPoint(x, y, true);
+          if (applyMoveMagnetMode !== 'off') {
+            const snappedPt = plotXYToChartPoint(x, y, applyMoveMagnetMode);
             if (snappedPt) {
               const snappedLog = timeToLogical(list, snappedPt.time, tf);
               if (snappedLog !== null) currLogical = snappedLog;
@@ -2036,6 +2074,7 @@ export function CustomChartCanvas({
       }
 
       if (
+        propsRef.current.replayPicking ||
         propsRef.current.activeTool !== 'cursor' ||
         propsRef.current.drawingsHidden ||
         propsRef.current.drawings.length === 0
