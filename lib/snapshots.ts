@@ -1,3 +1,4 @@
+import { get, put } from '@vercel/blob';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,32 @@ const MAX_SNAPSHOT_CACHE = 100;
 const snapshotCache = new Map<string, Buffer>();
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function blobPathname(id: string): string {
+  return `vantagefx-snapshots/${id}.png`;
+}
+
+function getBlobToken(): string | undefined {
+  const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (direct) return direct;
+  for (const [key, val] of Object.entries(process.env)) {
+    if (
+      key.endsWith('_READ_WRITE_TOKEN') &&
+      typeof val === 'string' &&
+      val.trim().startsWith('vercel_blob_rw_')
+    ) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
+function isBlobConfigured(): boolean {
+  if (getBlobToken()) return true;
+  return Boolean(
+    process.env.BLOB_STORE_ID?.trim() && process.env.VERCEL_OIDC_TOKEN?.trim()
+  );
+}
 
 export function isValidPngBuffer(buf: Buffer): boolean {
   return (
@@ -77,30 +104,64 @@ function getKvConfig(): { url: string; token: string } | null {
   return { url: url.replace(/\/+$/, ''), token };
 }
 
-async function uploadToVercelBlob(id: string, buf: Buffer): Promise<string | null> {
-  const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  if (!token) return null;
+async function uploadToVercelBlob(
+  id: string,
+  buf: Buffer
+): Promise<{ url: string; isPrivate: boolean } | null> {
+  if (!isBlobConfigured()) return null;
+  const token = getBlobToken();
+  const pathname = blobPathname(id);
+  const baseOpts = {
+    contentType: 'image/png',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    cacheControlMaxAge: 2592000,
+    ...(token ? { token } : {}),
+  };
+
   try {
-    const res = await fetch(
-      `https://blob.vercel-storage.com/vantagefx-snapshots/${id}.png`,
-      {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'x-api-version': '7',
-          'x-content-type': 'image/png',
-          'x-add-random-suffix': '0',
-          'x-cache-control-max-age': '2592000',
-        },
-        body: new Uint8Array(buf),
-      }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { url?: string };
-    return typeof data.url === 'string' && data.url ? data.url : null;
-  } catch {
-    return null;
+    const blob = await put(pathname, buf, { ...baseOpts, access: 'public' });
+    return { url: blob.url, isPrivate: false };
+  } catch (publicErr) {
+    try {
+      const blob = await put(pathname, buf, { ...baseOpts, access: 'private' });
+      return { url: blob.url, isPrivate: true };
+    } catch (privateErr) {
+      console.error('[snapshots] Vercel Blob upload failed:', publicErr, privateErr);
+      return null;
+    }
   }
+}
+
+async function readStreamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function loadFromVercelBlob(id: string): Promise<Buffer | null> {
+  if (!isBlobConfigured()) return null;
+  const token = getBlobToken();
+  const pathname = blobPathname(id);
+  const baseOpts = token ? { token } : {};
+
+  for (const access of ['public', 'private'] as const) {
+    try {
+      const res = await get(pathname, { ...baseOpts, access });
+      if (res && res.statusCode === 200 && res.stream) {
+        const buf = await readStreamToBuffer(res.stream);
+        if (isValidPngBuffer(buf)) return buf;
+      }
+    } catch {
+      // Try next access level
+    }
+  }
+  return null;
 }
 
 async function saveToKv(id: string, buf: Buffer): Promise<boolean> {
@@ -148,9 +209,14 @@ export async function saveSnapshot(buf: Buffer): Promise<{ id: string; url: stri
   const id = crypto.randomBytes(6).toString('base64url');
   storeLocalSnapshot(id, buf);
 
-  const blobUrl = await uploadToVercelBlob(id, buf);
-  if (blobUrl) {
-    return { id, url: blobUrl };
+  const blobRes = await uploadToVercelBlob(id, buf);
+  if (blobRes) {
+    // Public blobs can be shared directly via Vercel CDN URL;
+    // private blobs are served safely through /api/snapshots/:id.png
+    return {
+      id,
+      url: blobRes.isPrivate ? `/api/snapshots/${id}.png` : blobRes.url,
+    };
   }
 
   await saveToKv(id, buf);
@@ -160,6 +226,12 @@ export async function saveSnapshot(buf: Buffer): Promise<{ id: string; url: stri
 export async function readSnapshot(id: string): Promise<Buffer | null> {
   const local = loadLocalSnapshot(id);
   if (local) return local;
+
+  const blobBuf = await loadFromVercelBlob(id);
+  if (blobBuf) {
+    storeLocalSnapshot(id, blobBuf);
+    return blobBuf;
+  }
 
   const kvBuf = await loadFromKv(id);
   if (kvBuf) {
